@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.30
+/* * Haushaltsplaner Version 3.31
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.30';
+  const APP_VERSION = '3.31';
   const HOUSEHOLD_PAYMENT_METHOD_LABELS = {
     cash: 'Bar',
     transfer: 'Überweisung',
@@ -2731,7 +2731,7 @@
     let total = 0;
     (state.commonCosts || []).forEach((item) => {
       ensurePostConfig(item);
-      if (isPostSuspendedInMonth(item, monthKey)) return;
+      if (!isPostActiveInMonth(item, monthKey)) return;
       if (getLinkedSavingsGoal(item)) return;
       const interval = Number(item.interval || 1);
       if (interval <= 1 || item.oneTime) return;
@@ -2848,11 +2848,21 @@
     const actualDueTotal = dueCommon.reduce((sum, row) => sum + row.amount, 0);
     const actualPaidTotal = dueCommon.reduce((sum, row) => sum + (row.paid ? row.amount : 0), 0);
     const actualOpenTotal = Math.max(actualDueTotal - actualPaidTotal, 0);
-    const taxBound = getTaxRefundRemainingTotal();
-    const manualBound = Math.max(Number(state.commonAccount.manualBound || 0), 0);
+    const taxRefundBoundCandidate = getTaxRefundRemainingTotal();
+    const manualBoundCandidate = Math.max(Number(state.commonAccount.manualBound || 0), 0);
+    const savingsGoalBoundCandidate = getSavingsGoalBoundForAccount(DEFAULT_SHARED_ACCOUNT_ID);
+    const taxBound = ACCOUNTS_ENABLED ? taxRefundBoundCandidate : 0;
+    const manualBound = ACCOUNTS_ENABLED ? manualBoundCandidate : 0;
     const intervalReserve = getCommonAccountIntervalReserve(monthKey);
     const intervalReserveTotal = Number(intervalReserve.total || 0);
-    const savingsGoalBound = getSavingsGoalBoundForAccount(DEFAULT_SHARED_ACCOUNT_ID);
+    const savingsGoalBound = ACCOUNTS_ENABLED ? savingsGoalBoundCandidate : 0;
+    const excludedAccountBindings = ACCOUNTS_ENABLED
+      ? { taxRefund: 0, manual: 0, savingsGoals: 0 }
+      : {
+        taxRefund: taxRefundBoundCandidate,
+        manual: manualBoundCandidate,
+        savingsGoals: savingsGoalBoundCandidate
+      };
     const boundTotal = taxBound + manualBound + intervalReserveTotal + savingsGoalBound;
     const balance = Number(state.commonAccount.currentBalance || 0);
     const availableNow = balance - boundTotal;
@@ -2875,6 +2885,7 @@
       actualOpenTotal,
       taxBound,
       manualBound,
+      excludedAccountBindings,
       intervalReserve,
       intervalReserveTotal,
       savingsGoalBound,
@@ -12521,12 +12532,16 @@
     card.appendChild(h);
     const intro = document.createElement('p');
     intro.className = 'small muted';
-    intro.textContent = 'Zusätzlich zur allgemeinen Kontenübersicht siehst du hier, was auf dem gemeinsamen Konto aktuell für gemeinsame Kosten, gebundene Steuererstattung, verknüpfte Rücklagen, Tagesgeld-Soll für Intervallzahlungen und offene Monatsanteile gebraucht wird.';
+    intro.textContent = ACCOUNTS_ENABLED
+      ? 'Hier siehst du, was auf dem gemeinsamen Konto für gemeinsame Kosten, Steuererstattungen, verknüpfte Rücklagen, Intervallzahlungen und offene Monatsanteile gebraucht wird.'
+      : 'Hier siehst du den Sollstand des Gemeinschaftskontos aus aktiven Intervall-Rücklagen und noch offenen Abbuchungen.';
     card.appendChild(intro);
 
     card.appendChild(createSummaryMetrics([
       { label: 'Kontostand', value: euro(details.balance) },
-      { label: 'Gebunden', value: euro(details.boundTotal), hint: `Steuererstattung ${euro(details.taxBound)} · Verknüpfte Rücklagen ${euro(details.savingsGoalBound)} · Intervall ${euro(details.intervalReserveTotal)} · manuell ${euro(details.manualBound)}` },
+      { label: 'Rücklagen', value: euro(details.boundTotal), hint: ACCOUNTS_ENABLED
+        ? `Steuererstattung ${euro(details.taxBound)} · Verknüpfte Rücklagen ${euro(details.savingsGoalBound)} · Intervall ${euro(details.intervalReserveTotal)} · manuell ${euro(details.manualBound)}`
+        : `Aktive Intervall-Rücklagen ${euro(details.intervalReserveTotal)}` },
       { label: 'Offene Abbuchungen', value: euro(details.actualOpenTotal), kind: details.actualOpenTotal > 0 ? 'warning' : 'success' },
       { label: details.missingNow > 0 ? 'Fehlt aktuell' : 'Überschuss aktuell', value: euro(details.missingNow > 0 ? details.missingNow : details.surplusNow), kind: details.missingNow > 0 ? 'danger' : 'success' }
     ]));
@@ -12843,7 +12858,7 @@
     const note = document.createElement('div');
     note.className = details.missingNow > 0 ? 'notice warning' : 'notice success';
     note.textContent = details.missingNow > 0
-      ? `Aktuell fehlen ${euro(details.missingNow)}, wenn Steuererstattung, verknüpfte Rücklagen, manuell gebundene Beträge und Intervall-Rücklagen unangetastet bleiben sollen.`
+      ? `Aktuell fehlen ${euro(details.missingNow)}, damit aktive Rücklagen und offene Abbuchungen gedeckt sind.`
       : `Aktuell ist das Gemeinschaftskonto ausreichend gedeckt. Überschuss nach gebundenen Rücklagen, Intervall-Rücklagen und offenen Abbuchungen: ${euro(details.surplusNow)}.`;
     card.appendChild(note);
 
@@ -12963,12 +12978,14 @@ function renderCommon() {
       ));
       const intervalTable = document.createElement('table');
       intervalTable.className = 'list-table compact-table';
-      intervalTable.innerHTML = '<thead><tr><th>Posten</th><th>Monatsanteil</th><th>Nächste Fälligkeit</th><th>Planzyklus</th></tr></thead>';
+      intervalTable.innerHTML = '<thead><tr><th>Posten</th><th>Monatsanteil</th><th>Aktuell zurückgelegt</th><th>Nächste Fälligkeit</th><th>Planzyklus</th></tr></thead>';
       const intervalBody = document.createElement('tbody');
       intervalPlan.forEach((rowData) => {
         const row = document.createElement('tr');
+        const reserveRow = (contributionDetails.intervalReserve.rows || []).find((entry) => entry.item === rowData.item);
         row.appendChild(createUiEl('td', '', rowData.item.name || 'Kostenposten'));
         row.appendChild(createUiEl('td', '', euro(rowData.monthlyPart)));
+        row.appendChild(createUiEl('td', '', euro(reserveRow ? reserveRow.reserve : 0)));
         row.appendChild(createUiEl('td', '', formatMonthLabel(rowData.nextDue)));
         row.appendChild(createUiEl('td', '', `${rowData.monthsPlanned} von ${rowData.interval} Monaten`));
         intervalBody.appendChild(row);
@@ -13009,7 +13026,9 @@ function renderCommon() {
       {
         label: 'Rücklagen & gebunden',
         value: euro(contributionDetails.boundTotal),
-        hint: `Intervall-Rücklagen ${euro(contributionDetails.intervalReserveTotal)} · weitere Bindungen ${euro(contributionDetails.taxBound + contributionDetails.manualBound + contributionDetails.savingsGoalBound)}`
+        hint: ACCOUNTS_ENABLED
+          ? `Intervall-Rücklagen ${euro(contributionDetails.intervalReserveTotal)} · weitere Bindungen ${euro(contributionDetails.taxBound + contributionDetails.manualBound + contributionDetails.savingsGoalBound)}`
+          : `Aktive Intervall-Rücklagen ${euro(contributionDetails.intervalReserveTotal)}`
       },
       {
         label: 'Offene Abbuchungen',
@@ -13022,6 +13041,28 @@ function renderCommon() {
         kind: balanceSnapshot ? '' : 'warning'
       }
     ]));
+    const excludedBindings = contributionDetails.excludedAccountBindings || {};
+    const excludedBindingRows = [
+      ['Steuererstattungs-Reste', excludedBindings.taxRefund],
+      ['Manuell gebundene Altbeträge', excludedBindings.manual],
+      ['Verknüpfte Rücklagetöpfe', excludedBindings.savingsGoals]
+    ].filter(([, amount]) => Number(amount || 0) > 0.005);
+    if (!ACCOUNTS_ENABLED && excludedBindingRows.length) {
+      const excludedDetails = document.createElement('details');
+      excludedDetails.className = 'compact-details';
+      const excludedSummary = document.createElement('summary');
+      excludedSummary.textContent = 'Alte Kontenbindungen anzeigen (nicht eingerechnet)';
+      excludedDetails.appendChild(excludedSummary);
+      excludedDetails.appendChild(createUiEl('p', 'small muted', 'Diese Altwerte stammen aus der früheren Kontenübersicht. Sie erhöhen den aktuellen Sollstand des Gemeinschaftskontos nicht.'));
+      const excludedList = document.createElement('ul');
+      excludedBindingRows.forEach(([label, amount]) => {
+        const line = document.createElement('li');
+        line.textContent = `${label}: ${euro(Number(amount || 0))}`;
+        excludedList.appendChild(line);
+      });
+      excludedDetails.appendChild(excludedList);
+      balanceCheck.appendChild(excludedDetails);
+    }
     const balanceEntryRow = document.createElement('div');
     balanceEntryRow.className = 'row common-account-balance-entry';
     const balanceInput = document.createElement('input');
