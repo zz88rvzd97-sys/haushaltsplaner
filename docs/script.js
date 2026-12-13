@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.31
+/* * Haushaltsplaner Version 3.32
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,15 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.31';
+  const APP_VERSION = '3.32';
+  const ACCOUNT_BUFFER_FIELDS = [
+    { key: 'bennyGiro', label: 'Bennys Girokonto' },
+    { key: 'madeleineGiro', label: 'Madeleines Girokonto' },
+    { key: 'bennySavings', label: 'Bennys Tagesgeld' },
+    { key: 'madeleineSavings', label: 'Madeleines Tagesgeld' },
+    { key: 'shared', label: 'Gemeinschaftskonto' },
+    { key: 'groceryFuel', label: 'Einkauf- und Tankgeldkonto' }
+  ];
   const HOUSEHOLD_PAYMENT_METHOD_LABELS = {
     cash: 'Bar',
     transfer: 'Überweisung',
@@ -948,6 +956,7 @@
       contributionPayments: {},
       interestEntries: []
     },
+    accountBalanceSnapshots: {},
     accounts: [],
     accountTransfers: [],
     accountTransferTemplates: [],
@@ -1146,6 +1155,7 @@
   }
   state = saved ? JSON.parse(saved) : JSON.parse(JSON.stringify(defaultState));
     sanitizeStateTextValues(state);
+    normalizeAccountBalanceSnapshots();
     removeRetiredSavingsAndSmokingData();
     if (!state.tankCalc) {
       state.tankCalc = JSON.parse(JSON.stringify(defaultState.tankCalc));
@@ -9077,6 +9087,217 @@
     }
   }
 
+  function normalizeAccountBalanceSnapshots() {
+    if (!state || typeof state !== 'object') return;
+    if (!state.accountBalanceSnapshots || typeof state.accountBalanceSnapshots !== 'object' || Array.isArray(state.accountBalanceSnapshots)) {
+      state.accountBalanceSnapshots = {};
+    }
+    Object.keys(state.accountBalanceSnapshots).forEach((monthKey) => {
+      const source = state.accountBalanceSnapshots[monthKey];
+      if (!isMonthKey(monthKey) || !source || typeof source !== 'object') {
+        delete state.accountBalanceSnapshots[monthKey];
+        return;
+      }
+      const balances = source.balances && typeof source.balances === 'object' ? source.balances : {};
+      const normalizedBalances = {};
+      ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
+        const amount = balances[key];
+        normalizedBalances[key] = !hasAccountBalanceAmount(amount)
+          ? null
+          : (Number.isFinite(Number(amount)) ? roundMoney(Number(amount)) : null);
+      });
+      state.accountBalanceSnapshots[monthKey] = {
+        monthKey,
+        recordedAt: typeof source.recordedAt === 'string' ? source.recordedAt : '',
+        balances: normalizedBalances,
+        calculation: source.calculation && typeof source.calculation === 'object'
+          && ['balanceTotal', 'sharedRequired', 'sharedOpen', 'sharedReserves', 'groceryFuelReserved', 'otherOpen', 'buffer']
+            .every((key) => hasAccountBalanceAmount(source.calculation[key]))
+          ? Object.fromEntries(['balanceTotal', 'sharedRequired', 'sharedOpen', 'sharedReserves', 'groceryFuelReserved', 'otherOpen', 'buffer']
+            .map((key) => [key, roundMoney(Number(source.calculation[key]))]))
+          : null
+      };
+    });
+  }
+
+  function hasAccountBalanceAmount(value) {
+    return value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value));
+  }
+
+  function getLatestAccountBalanceSnapshot() {
+    normalizeAccountBalanceSnapshots();
+    return Object.values(state.accountBalanceSnapshots || {})
+      .filter((snapshot) => snapshot && isMonthKey(snapshot.monthKey))
+      .sort((a, b) => String(b.recordedAt || b.monthKey).localeCompare(String(a.recordedAt || a.monthKey)))[0] || null;
+  }
+
+  function calculateAccountBuffer(monthKey, balances) {
+    const balanceTotal = roundMoney(ACCOUNT_BUFFER_FIELDS.reduce((sum, { key }) => sum + Number(balances[key] || 0), 0));
+    const sharedDetails = computeCommonAccountDetails(monthKey);
+    const openPayments = collectOpenPaymentsForMonth(monthKey);
+    const otherOpenRows = openPayments.rows.filter((row) => row.group !== 'Gemeinsame Kosten');
+    const otherOpen = roundMoney(otherOpenRows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
+    const groceryFuelReserved = roundMoney(Math.max(0, Number(balances.groceryFuel || 0)));
+    const sharedRequired = roundMoney(Number(sharedDetails.requiredNow || 0));
+    const buffer = roundMoney(balanceTotal - sharedRequired - groceryFuelReserved - otherOpen);
+    return {
+      balanceTotal,
+      sharedRequired,
+      sharedOpen: roundMoney(Number(sharedDetails.actualOpenTotal || 0)),
+      sharedReserves: roundMoney(Number(sharedDetails.boundTotal || 0)),
+      groceryFuelReserved,
+      otherOpen,
+      otherOpenRows,
+      buffer
+    };
+  }
+
+  function getAccountBufferDetails() {
+    const snapshot = getLatestAccountBalanceSnapshot();
+    if (!snapshot) return { snapshot: null, ready: false, missingCount: ACCOUNT_BUFFER_FIELDS.length };
+    const missingCount = ACCOUNT_BUFFER_FIELDS.filter(({ key }) => !hasAccountBalanceAmount(snapshot.balances && snapshot.balances[key])).length;
+    if (missingCount) return { snapshot, ready: false, missingCount };
+    const calculation = snapshot.calculation || calculateAccountBuffer(snapshot.monthKey, snapshot.balances);
+    return { snapshot, ready: true, missingCount: 0, calculation };
+  }
+
+  function formatAccountBufferSnapshotDate(snapshot) {
+    const date = snapshot && snapshot.recordedAt ? new Date(snapshot.recordedAt) : null;
+    return date && !Number.isNaN(date.getTime())
+      ? date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+      : (snapshot && snapshot.monthKey ? formatMonthLabel(snapshot.monthKey) : 'ohne Stand');
+  }
+
+  function getAccountBalancePrefill() {
+    const latest = getLatestAccountBalanceSnapshot();
+    const balances = {};
+    ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
+      balances[key] = latest && latest.balances && hasAccountBalanceAmount(latest.balances[key])
+        ? Number(latest.balances[key])
+        : null;
+    });
+    const accounts = Array.isArray(state.accounts) ? state.accounts : [];
+    const accountMatches = (field) => accounts.filter((account) => {
+      if (!account || typeof account !== 'object') return false;
+      const name = normalizeTextKey(account.name || '');
+      if (field === 'shared') return normalizeAccountType(account.type) === 'shared' || name.includes('gemeinschaft');
+      if (field === 'groceryFuel') return name.includes('einkauf') || name.includes('tank') || name.includes('lebensmittel');
+      const owner = normalizeAccountOwner(account.owner || account.name || '');
+      const expectedOwner = field.startsWith('benny') ? 'benny' : 'madeleine';
+      const expectedType = field.endsWith('Giro') ? 'checking' : 'daily';
+      return owner === expectedOwner && normalizeAccountType(account.type) === expectedType;
+    });
+    ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
+      if (hasAccountBalanceAmount(balances[key])) return;
+      const matches = accountMatches(key);
+      if (matches.length) {
+        balances[key] = roundMoney(matches.reduce((sum, account) => sum + Number(account.balance || 0), 0));
+      }
+    });
+    if (!hasAccountBalanceAmount(balances.shared) && Number(state.commonAccount && state.commonAccount.currentBalance || 0) > 0.005) {
+      balances.shared = Number(state.commonAccount.currentBalance || 0);
+    }
+    return { latest, balances };
+  }
+
+  function showAccountBufferEditor() {
+    const { latest, balances: prefill } = getAccountBalancePrefill();
+    const content = document.createElement('div');
+    content.className = 'modal-form account-buffer-form';
+    const instructions = createUiEl(
+      'p',
+      'small muted',
+      `Trage die sechs aktuellen Kontostände ein. Wo Planerengel bereits einen Stand kennt, ist er vorausgefüllt – bitte mit dem Onlinebanking abgleichen. Der Stand wird für ${formatMonthLabel(actualMonthKey)} gespeichert.`
+    );
+    content.appendChild(instructions);
+
+    const grid = document.createElement('div');
+    grid.className = 'account-buffer-input-grid';
+    const inputs = {};
+    ACCOUNT_BUFFER_FIELDS.forEach(({ key, label }) => {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.inputMode = 'decimal';
+      input.placeholder = 'Kontostand in €';
+      if (hasAccountBalanceAmount(prefill[key])) input.value = formatNumberInput(prefill[key]);
+      inputs[key] = input;
+      grid.appendChild(createLabelInput(label, input));
+    });
+    content.appendChild(grid);
+
+    const preview = createUiEl('div', 'account-buffer-preview', 'Bitte alle sechs Kontostände eintragen.');
+    const updatePreview = () => {
+      const currentBalances = {};
+      let missing = 0;
+      ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
+        const raw = inputs[key].value.trim();
+        const amount = raw ? parseMoneyInput(raw) : NaN;
+        if (!Number.isFinite(amount)) missing += 1;
+        else currentBalances[key] = roundMoney(amount);
+      });
+      if (missing) {
+        preview.className = 'account-buffer-preview needs-update';
+        preview.textContent = `Noch ${missing} ${missing === 1 ? 'Kontostand fehlt' : 'Kontostände fehlen'}. Der Puffer wird erst mit allen sechs berechnet.`;
+        return;
+      }
+      const calculation = calculateAccountBuffer(actualMonthKey, currentBalances);
+      preview.className = `account-buffer-preview ${calculation.buffer < 0 ? 'negative' : 'positive'}`;
+      preview.textContent = `Kontostände ${euro(calculation.balanceTotal)} − Gemeinschafts-Soll ${euro(calculation.sharedRequired)} − Einkauf/Tanken ${euro(calculation.groceryFuelReserved)} − übrige offene Abbuchungen ${euro(calculation.otherOpen)} = Kontopuffer ${euro(calculation.buffer)}`;
+    };
+    Object.values(inputs).forEach((input) => input.addEventListener('input', updatePreview));
+    content.appendChild(preview);
+
+    const hint = document.createElement('p');
+    hint.className = 'small muted account-buffer-form-hint';
+    hint.textContent = `${latest ? `Vorheriger Stand: ${formatAccountBufferSnapshotDate(latest)}. ` : ''}Bezahlte Ausgaben werden nicht noch einmal abgezogen. Der gesamte Einkauf- und Tankgeldkontostand bleibt zweckgebunden; der nötige Gemeinschaftskonto-Stand enthält offene gemeinsame Abbuchungen und Intervall-Rücklagen. Nach größeren Buchungen die Salden erneut aktualisieren.`;
+    content.appendChild(hint);
+    updatePreview();
+
+    showModal('Kontostände für den Kontopuffer', content, [
+      { label: 'Abbrechen', className: 'secondary' },
+      {
+        label: 'Kontopuffer speichern',
+        className: 'primary',
+        onClick: (close) => {
+          const nextBalances = {};
+          const missing = [];
+          ACCOUNT_BUFFER_FIELDS.forEach(({ key, label }) => {
+            const raw = inputs[key].value.trim();
+            const amount = raw ? parseMoneyInput(raw) : NaN;
+            if (!Number.isFinite(amount)) missing.push(label);
+            else nextBalances[key] = roundMoney(amount);
+          });
+          if (missing.length) {
+            alert(`Bitte alle Kontostände gültig eintragen: ${missing.join(', ')}.`);
+            return;
+          }
+          const calculation = calculateAccountBuffer(actualMonthKey, nextBalances);
+          state.accountBalanceSnapshots[actualMonthKey] = {
+            monthKey: actualMonthKey,
+            recordedAt: new Date().toISOString(),
+            balances: nextBalances,
+            calculation: {
+              balanceTotal: calculation.balanceTotal,
+              sharedRequired: calculation.sharedRequired,
+              sharedOpen: calculation.sharedOpen,
+              sharedReserves: calculation.sharedReserves,
+              groceryFuelReserved: calculation.groceryFuelReserved,
+              otherOpen: calculation.otherOpen,
+              buffer: calculation.buffer
+            }
+          };
+          state.commonAccount.currentBalance = nextBalances.shared;
+          if (nextBalances.shared >= 0) saveCommonAccountBalanceSnapshot(actualMonthKey, nextBalances.shared);
+          syncCommonAccountBalanceToSharedAccount();
+          addChangeLog('Kontopuffer', `Kontostände für ${formatMonthLabel(actualMonthKey)} aktualisiert. Kontopuffer: ${euro(calculation.buffer)}.`, actualMonthKey);
+          saveState();
+          close();
+          render();
+        }
+      }
+    ]);
+  }
+
 
   function renderGlobalMonthBar() {
     if (!globalMonthBar) return;
@@ -9130,6 +9351,31 @@
     meta.appendChild(createMetaRow('Sicher frei', euro(details.free), details.free < 0 ? 'negative' : 'positive'));
     meta.appendChild(createMetaRow('Gemeinsam', euro(details.totalCommonRounded)));
     meta.appendChild(createMetaRow('Persönlich', euro(details.totalPersonal)));
+    const bufferDetails = getAccountBufferDetails();
+    const bufferIsStale = bufferDetails.ready && bufferDetails.snapshot.monthKey !== actualMonthKey;
+    const bufferRow = document.createElement('button');
+    bufferRow.type = 'button';
+    bufferRow.className = `global-month-meta-row global-month-meta-action${bufferDetails.ready
+      ? (bufferDetails.calculation.buffer < 0 ? ' negative' : ' positive')
+      : ' needs-update'}${bufferIsStale ? ' needs-update' : ''}`;
+    bufferRow.setAttribute('aria-label', 'Kontopuffer und Kontostände aktualisieren');
+    bufferRow.title = bufferDetails.ready
+      ? `Kontopuffer vom ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}${bufferIsStale ? ' · für den aktuellen Monat bitte aktualisieren' : ' · öffnen zum Aktualisieren'}`
+      : 'Kontostände eintragen, damit der Kontopuffer berechnet wird';
+    const bufferLabel = document.createElement('span');
+    bufferLabel.className = 'global-month-meta-label';
+    bufferLabel.textContent = bufferDetails.ready
+      ? `Kontopuffer · ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}`
+      : 'Kontopuffer';
+    const bufferValue = document.createElement('strong');
+    bufferValue.className = 'global-month-meta-value';
+    bufferValue.textContent = bufferDetails.ready
+      ? euro(bufferDetails.calculation.buffer)
+      : 'Salden erfassen';
+    bufferRow.appendChild(bufferLabel);
+    bufferRow.appendChild(bufferValue);
+    bufferRow.addEventListener('click', showAccountBufferEditor);
+    meta.appendChild(bufferRow);
     if (runtimeIssues.length) {
       meta.appendChild(createMetaRow('Fehlerwächter', String(runtimeIssues.length), 'negative'));
     }

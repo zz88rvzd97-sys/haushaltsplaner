@@ -6834,3 +6834,66 @@ button.compact,
     flex: 1 1 100%;
   }
 }
+
+.global-month-meta-action {
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  transition: background-color .15s ease, color .15s ease;
+}
+
+.global-month-meta-action:hover .global-month-meta-label,
+.global-month-meta-action:focus-visible .global-month-meta-label {
+  color: var(--modern-text);
+}
+
+.global-month-meta-action:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, .62);
+  outline-offset: 3px;
+}
+
+.app-sidebar .global-month-meta-action:hover,
+.app-sidebar .global-month-meta-action:focus-visible {
+  background: rgba(255, 255, 255, .08) !important;
+}
+
+.app-sidebar .global-month-meta-action.needs-update .global-month-meta-value {
+  color: #f2d394 !important;
+}
+
+.account-buffer-input-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .8rem;
+}
+
+.account-buffer-preview {
+  padding: .85rem 1rem;
+  border: 1px solid #d5d9d4;
+  border-radius: 12px;
+  background: #f4f6f3;
+  font-weight: 700;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-buffer-preview.positive {
+  border-color: rgba(49, 111, 73, .36);
+  background: rgba(49, 111, 73, .08);
+}
+
+.account-buffer-preview.negative,
+.account-buffer-preview.needs-update {
+  border-color: rgba(168, 64, 56, .28);
+  background: rgba(168, 64, 56, .06);
+}
+
+.account-buffer-form-hint {
+  margin: 0;
+}
+
+@media (max-width: 720px) {
+  .account-buffer-input-grid {
+    grid-template-columns: 1fr;
+  }
+}
