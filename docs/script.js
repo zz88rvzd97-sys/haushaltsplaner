@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.33
+/* * Haushaltsplaner Version 3.34
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.33';
+  const APP_VERSION = '3.34';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' },
@@ -9235,7 +9235,7 @@
       });
       if (missing) {
         preview.className = 'account-buffer-preview needs-update';
-        preview.textContent = `Noch ${missing} ${missing === 1 ? 'Kontostand fehlt' : 'Kontostände fehlen'}. Der Puffer wird erst mit allen sechs berechnet.`;
+        preview.textContent = `Noch ${missing} ${missing === 1 ? 'Kontostand fehlt' : 'Kontostände fehlen'}. Der Puffer wird erst mit allen ${ACCOUNT_BUFFER_FIELDS.length} berechnet.`;
         return;
       }
       const calculation = calculateAccountBuffer(actualMonthKey, currentBalances);
