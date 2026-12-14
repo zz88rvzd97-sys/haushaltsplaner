@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.32
+/* * Haushaltsplaner Version 3.33
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,12 +19,10 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.32';
+  const APP_VERSION = '3.33';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' },
-    { key: 'bennySavings', label: 'Bennys Tagesgeld' },
-    { key: 'madeleineSavings', label: 'Madeleines Tagesgeld' },
     { key: 'shared', label: 'Gemeinschaftskonto' },
     { key: 'groceryFuel', label: 'Einkauf- und Tankgeldkonto' }
   ];
@@ -9207,7 +9205,7 @@
     const instructions = createUiEl(
       'p',
       'small muted',
-      `Trage die sechs aktuellen Kontostände ein. Wo Planerengel bereits einen Stand kennt, ist er vorausgefüllt – bitte mit dem Onlinebanking abgleichen. Der Stand wird für ${formatMonthLabel(actualMonthKey)} gespeichert.`
+      `Trage die vier aktuellen Giro-, Gemeinschafts- und Einkauf/Tankgeld-Kontostände ein. Tagesgeldkonten werden beim Kontopuffer nicht berücksichtigt. Wo Planerengel bereits einen Stand kennt, ist er vorausgefüllt – bitte mit dem Onlinebanking abgleichen. Der Stand wird für ${formatMonthLabel(actualMonthKey)} gespeichert.`
     );
     content.appendChild(instructions);
 
@@ -9225,7 +9223,7 @@
     });
     content.appendChild(grid);
 
-    const preview = createUiEl('div', 'account-buffer-preview', 'Bitte alle sechs Kontostände eintragen.');
+    const preview = createUiEl('div', 'account-buffer-preview', 'Bitte alle vier Kontostände eintragen.');
     const updatePreview = () => {
       const currentBalances = {};
       let missing = 0;
@@ -9249,7 +9247,7 @@
 
     const hint = document.createElement('p');
     hint.className = 'small muted account-buffer-form-hint';
-    hint.textContent = `${latest ? `Vorheriger Stand: ${formatAccountBufferSnapshotDate(latest)}. ` : ''}Bezahlte Ausgaben werden nicht noch einmal abgezogen. Der gesamte Einkauf- und Tankgeldkontostand bleibt zweckgebunden; der nötige Gemeinschaftskonto-Stand enthält offene gemeinsame Abbuchungen und Intervall-Rücklagen. Nach größeren Buchungen die Salden erneut aktualisieren.`;
+    hint.textContent = `${latest ? `Vorheriger Stand: ${formatAccountBufferSnapshotDate(latest)}. ` : ''}Tagesgeldkonten werden nicht in den Kontopuffer eingerechnet. Bezahlte Ausgaben werden nicht noch einmal abgezogen. Der gesamte Einkauf- und Tankgeldkontostand bleibt zweckgebunden; der nötige Gemeinschaftskonto-Stand enthält offene gemeinsame Abbuchungen und Intervall-Rücklagen. Nach größeren Buchungen die Salden erneut aktualisieren.`;
     content.appendChild(hint);
     updatePreview();
 
