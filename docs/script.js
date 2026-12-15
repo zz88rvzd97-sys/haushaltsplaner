@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.34
+/* * Haushaltsplaner Version 3.35
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,12 +19,10 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.34';
+  const APP_VERSION = '3.35';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
-    { key: 'madeleineGiro', label: 'Madeleines Girokonto' },
-    { key: 'shared', label: 'Gemeinschaftskonto' },
-    { key: 'groceryFuel', label: 'Einkauf- und Tankgeldkonto' }
+    { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
   ];
   const HOUSEHOLD_PAYMENT_METHOD_LABELS = {
     cash: 'Bar',
@@ -9109,9 +9107,9 @@
         recordedAt: typeof source.recordedAt === 'string' ? source.recordedAt : '',
         balances: normalizedBalances,
         calculation: source.calculation && typeof source.calculation === 'object'
-          && ['balanceTotal', 'sharedRequired', 'sharedOpen', 'sharedReserves', 'groceryFuelReserved', 'otherOpen', 'buffer']
+          && ['balanceTotal', 'sharedContributionsOpen', 'personalPaymentsOpen', 'buffer']
             .every((key) => hasAccountBalanceAmount(source.calculation[key]))
-          ? Object.fromEntries(['balanceTotal', 'sharedRequired', 'sharedOpen', 'sharedReserves', 'groceryFuelReserved', 'otherOpen', 'buffer']
+          ? Object.fromEntries(['balanceTotal', 'sharedContributionsOpen', 'personalPaymentsOpen', 'buffer']
             .map((key) => [key, roundMoney(Number(source.calculation[key]))]))
           : null
       };
@@ -9132,20 +9130,26 @@
   function calculateAccountBuffer(monthKey, balances) {
     const balanceTotal = roundMoney(ACCOUNT_BUFFER_FIELDS.reduce((sum, { key }) => sum + Number(balances[key] || 0), 0));
     const sharedDetails = computeCommonAccountDetails(monthKey);
+    const sharedContributionsOpen = roundMoney(Number(sharedDetails.contributionsOpen || 0));
     const openPayments = collectOpenPaymentsForMonth(monthKey);
-    const otherOpenRows = openPayments.rows.filter((row) => row.group !== 'Gemeinsame Kosten');
-    const otherOpen = roundMoney(otherOpenRows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
-    const groceryFuelReserved = roundMoney(Math.max(0, Number(balances.groceryFuel || 0)));
-    const sharedRequired = roundMoney(Number(sharedDetails.requiredNow || 0));
-    const buffer = roundMoney(balanceTotal - sharedRequired - groceryFuelReserved - otherOpen);
+    const personalGiroAccountIds = new Set((state.accounts || [])
+      .filter((account) => account
+        && ['benny', 'madeleine'].includes(normalizeAccountOwner(account.owner || account.name || ''))
+        && normalizeAccountType(account.type) === 'checking')
+      .map((account) => account.id)
+      .filter(Boolean));
+    const personalPaymentRows = openPayments.rows.filter((row) => {
+      if (row.group === 'Gemeinsame Kosten') return false;
+      if (row.accountId) return personalGiroAccountIds.has(row.accountId);
+      return ['benny', 'madeleine'].includes(normalizeAccountOwner(row.ownerLabel));
+    });
+    const personalPaymentsOpen = roundMoney(personalPaymentRows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
+    const buffer = roundMoney(balanceTotal - sharedContributionsOpen - personalPaymentsOpen);
     return {
       balanceTotal,
-      sharedRequired,
-      sharedOpen: roundMoney(Number(sharedDetails.actualOpenTotal || 0)),
-      sharedReserves: roundMoney(Number(sharedDetails.boundTotal || 0)),
-      groceryFuelReserved,
-      otherOpen,
-      otherOpenRows,
+      sharedContributionsOpen,
+      personalPaymentsOpen,
+      personalPaymentRows,
       buffer
     };
   }
@@ -9155,7 +9159,7 @@
     if (!snapshot) return { snapshot: null, ready: false, missingCount: ACCOUNT_BUFFER_FIELDS.length };
     const missingCount = ACCOUNT_BUFFER_FIELDS.filter(({ key }) => !hasAccountBalanceAmount(snapshot.balances && snapshot.balances[key])).length;
     if (missingCount) return { snapshot, ready: false, missingCount };
-    const calculation = snapshot.calculation || calculateAccountBuffer(snapshot.monthKey, snapshot.balances);
+    const calculation = calculateAccountBuffer(snapshot.monthKey, snapshot.balances);
     return { snapshot, ready: true, missingCount: 0, calculation };
   }
 
@@ -9177,13 +9181,9 @@
     const accounts = Array.isArray(state.accounts) ? state.accounts : [];
     const accountMatches = (field) => accounts.filter((account) => {
       if (!account || typeof account !== 'object') return false;
-      const name = normalizeTextKey(account.name || '');
-      if (field === 'shared') return normalizeAccountType(account.type) === 'shared' || name.includes('gemeinschaft');
-      if (field === 'groceryFuel') return name.includes('einkauf') || name.includes('tank') || name.includes('lebensmittel');
       const owner = normalizeAccountOwner(account.owner || account.name || '');
       const expectedOwner = field.startsWith('benny') ? 'benny' : 'madeleine';
-      const expectedType = field.endsWith('Giro') ? 'checking' : 'daily';
-      return owner === expectedOwner && normalizeAccountType(account.type) === expectedType;
+      return owner === expectedOwner && normalizeAccountType(account.type) === 'checking';
     });
     ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
       if (hasAccountBalanceAmount(balances[key])) return;
@@ -9192,9 +9192,6 @@
         balances[key] = roundMoney(matches.reduce((sum, account) => sum + Number(account.balance || 0), 0));
       }
     });
-    if (!hasAccountBalanceAmount(balances.shared) && Number(state.commonAccount && state.commonAccount.currentBalance || 0) > 0.005) {
-      balances.shared = Number(state.commonAccount.currentBalance || 0);
-    }
     return { latest, balances };
   }
 
@@ -9205,7 +9202,7 @@
     const instructions = createUiEl(
       'p',
       'small muted',
-      `Trage die vier aktuellen Giro-, Gemeinschafts- und Einkauf/Tankgeld-Kontostände ein. Tagesgeldkonten werden beim Kontopuffer nicht berücksichtigt. Wo Planerengel bereits einen Stand kennt, ist er vorausgefüllt – bitte mit dem Onlinebanking abgleichen. Der Stand wird für ${formatMonthLabel(actualMonthKey)} gespeichert.`
+      `Trage die aktuellen Stände von Bennys und Madeleines Girokonten ein. Gemeinschafts-, Einkaufs-/Tankgeld- und Tagesgeldkonten bleiben außerhalb des Kontopuffers. Wo Planerengel bereits einen Stand kennt, ist er vorausgefüllt – bitte mit dem Onlinebanking abgleichen. Der Stand wird für ${formatMonthLabel(actualMonthKey)} gespeichert.`
     );
     content.appendChild(instructions);
 
@@ -9223,7 +9220,7 @@
     });
     content.appendChild(grid);
 
-    const preview = createUiEl('div', 'account-buffer-preview', 'Bitte alle vier Kontostände eintragen.');
+    const preview = createUiEl('div', 'account-buffer-preview', 'Bitte beide Girokontostände eintragen.');
     const updatePreview = () => {
       const currentBalances = {};
       let missing = 0;
@@ -9235,19 +9232,19 @@
       });
       if (missing) {
         preview.className = 'account-buffer-preview needs-update';
-        preview.textContent = `Noch ${missing} ${missing === 1 ? 'Kontostand fehlt' : 'Kontostände fehlen'}. Der Puffer wird erst mit allen ${ACCOUNT_BUFFER_FIELDS.length} berechnet.`;
+        preview.textContent = `Noch ${missing} ${missing === 1 ? 'Girokontostand fehlt' : 'Girokontostände fehlen'}. Der Kontopuffer wird erst berechnet, wenn beide Girostände vorliegen.`;
         return;
       }
       const calculation = calculateAccountBuffer(actualMonthKey, currentBalances);
       preview.className = `account-buffer-preview ${calculation.buffer < 0 ? 'negative' : 'positive'}`;
-      preview.textContent = `Kontostände ${euro(calculation.balanceTotal)} − Gemeinschafts-Soll ${euro(calculation.sharedRequired)} − Einkauf/Tanken ${euro(calculation.groceryFuelReserved)} − übrige offene Abbuchungen ${euro(calculation.otherOpen)} = Kontopuffer ${euro(calculation.buffer)}`;
+      preview.textContent = `Girokonten ${euro(calculation.balanceTotal)} − offene Anteile ${euro(calculation.sharedContributionsOpen)} − offene persönliche Zahlungen ${euro(calculation.personalPaymentsOpen)} = Kontopuffer ${euro(calculation.buffer)}`;
     };
     Object.values(inputs).forEach((input) => input.addEventListener('input', updatePreview));
     content.appendChild(preview);
 
     const hint = document.createElement('p');
     hint.className = 'small muted account-buffer-form-hint';
-    hint.textContent = `${latest ? `Vorheriger Stand: ${formatAccountBufferSnapshotDate(latest)}. ` : ''}Tagesgeldkonten werden nicht in den Kontopuffer eingerechnet. Bezahlte Ausgaben werden nicht noch einmal abgezogen. Der gesamte Einkauf- und Tankgeldkontostand bleibt zweckgebunden; der nötige Gemeinschaftskonto-Stand enthält offene gemeinsame Abbuchungen und Intervall-Rücklagen. Nach größeren Buchungen die Salden erneut aktualisieren.`;
+    hint.textContent = `${latest ? `Vorheriger Stand: ${formatAccountBufferSnapshotDate(latest)}. ` : ''}Der Kontopuffer verwendet nur die beiden Girokontostände. Davon werden noch offene gemeinsame Monatsanteile und persönliche, den Girokonten zugeordnete Zahlungen abgezogen. Bereits abgebuchte oder als bezahlt markierte Zahlungen werden nicht doppelt abgezogen. Gemeinschafts-, Einkaufs-/Tankgeld- und Tagesgeldkonten bleiben außen vor.`;
     content.appendChild(hint);
     updatePreview();
 
@@ -9276,17 +9273,11 @@
             balances: nextBalances,
             calculation: {
               balanceTotal: calculation.balanceTotal,
-              sharedRequired: calculation.sharedRequired,
-              sharedOpen: calculation.sharedOpen,
-              sharedReserves: calculation.sharedReserves,
-              groceryFuelReserved: calculation.groceryFuelReserved,
-              otherOpen: calculation.otherOpen,
+              sharedContributionsOpen: calculation.sharedContributionsOpen,
+              personalPaymentsOpen: calculation.personalPaymentsOpen,
               buffer: calculation.buffer
             }
           };
-          state.commonAccount.currentBalance = nextBalances.shared;
-          if (nextBalances.shared >= 0) saveCommonAccountBalanceSnapshot(actualMonthKey, nextBalances.shared);
-          syncCommonAccountBalanceToSharedAccount();
           addChangeLog('Kontopuffer', `Kontostände für ${formatMonthLabel(actualMonthKey)} aktualisiert. Kontopuffer: ${euro(calculation.buffer)}.`, actualMonthKey);
           saveState();
           close();
