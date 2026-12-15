@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.35
+/* * Haushaltsplaner Version 3.37
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.36';
+  const APP_VERSION = '3.37';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -957,6 +957,7 @@
     accountTransfers: [],
     accountTransferTemplates: [],
     monthlyClosings: {},
+    reserveAccount: { openingBalance: 0, openingBalanceSet: false, startMonth: '2027-01', pausedMonths: [], transactions: [] },
     changeLog: [],
     debts: [],
     contracts: [],
@@ -1147,6 +1148,7 @@
     sanitizeStateTextValues(state);
     normalizeAccountBalanceSnapshots();
     removeRetiredSavingsAndSmokingData();
+    normalizeReserveAccount();
     if (!state.tankCalc) {
       state.tankCalc = JSON.parse(JSON.stringify(defaultState.tankCalc));
     } else {
@@ -1263,7 +1265,328 @@
     el.textContent = 'Gespeichert: ' + d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
-  function normalizeAppMeta() {
+  function normalizeReserveAccount() {
+    const raw = state.reserveAccount && typeof state.reserveAccount === 'object' && !Array.isArray(state.reserveAccount)
+      ? state.reserveAccount
+      : {};
+    const startMonth = isMonthKey(raw.startMonth) ? raw.startMonth : '2027-01';
+    const pausedMonths = Array.isArray(raw.pausedMonths)
+      ? Array.from(new Set(raw.pausedMonths.filter((month) => isMonthKey(month) && month >= startMonth)))
+      : [];
+    const transactions = Array.isArray(raw.transactions) ? raw.transactions : [];
+    raw.openingBalance = Math.max(0, roundMoney(Number(raw.openingBalance || 0)));
+    raw.openingBalanceSet = raw.openingBalanceSet === true;
+    raw.startMonth = startMonth;
+    raw.pausedMonths = pausedMonths;
+    raw.transactions = transactions
+      .filter((entry) => entry && typeof entry === 'object'
+        && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || ''))
+        && isMonthKey(String(entry.date).slice(0, 7))
+        && ['interest', 'deposit', 'expense'].includes(entry.type)
+        && Number(entry.amount || 0) > 0)
+      .map((entry) => ({
+        id: typeof entry.id === 'string' && entry.id ? entry.id : generateId(),
+        date: String(entry.date),
+        month: String(entry.date).slice(0, 7),
+        type: entry.type,
+        amount: roundMoney(Number(entry.amount || 0)),
+        source: typeof entry.source === 'string' ? entry.source : '',
+        personId: typeof entry.personId === 'string' ? entry.personId : '',
+        personName: typeof entry.personName === 'string' ? entry.personName : '',
+        note: typeof entry.note === 'string' ? entry.note : '',
+        createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date().toISOString()
+      }));
+    state.reserveAccount = raw;
+  }
+
+  function getReservePerson(name, fallbackIndex) {
+    const wanted = normalizeTextKey(name);
+    const persons = Array.isArray(state.persons) ? state.persons : [];
+    return persons.find((person) => normalizeTextKey(person.name).includes(wanted)) || persons[fallbackIndex] || null;
+  }
+
+  function getReserveMonthlyPlan(monthKey) {
+    normalizeReserveAccount();
+    const account = state.reserveAccount;
+    const validMonth = isMonthKey(monthKey) ? monthKey : account.startMonth;
+    const paused = account.pausedMonths.includes(validMonth);
+    const started = validMonth >= account.startMonth;
+    const benny = getReservePerson('benny', 0);
+    const madeleine = getReservePerson('madeleine', 1);
+    const bennySaved = benny && account.transactions.some((entry) => entry.source === 'monthly-contribution'
+      && entry.month === validMonth && entry.personId === benny.id);
+    const madeleineSaved = madeleine && account.transactions.some((entry) => entry.source === 'monthly-contribution'
+      && entry.month === validMonth && entry.personId === madeleine.id);
+    const active = started && !paused;
+    return {
+      month: validMonth,
+      started,
+      paused,
+      active,
+      benny,
+      madeleine,
+      bennySaved: !!bennySaved,
+      madeleineSaved: !!madeleineSaved,
+      bennyAmount: active || bennySaved ? 50 : 0,
+      madeleineAmount: active || madeleineSaved ? 50 : 0,
+      total: (active ? 100 : 0) + (paused ? (bennySaved ? 50 : 0) + (madeleineSaved ? 50 : 0) : 0)
+    };
+  }
+
+  function getReserveAccountBalance(monthKey = currentMonth) {
+    normalizeReserveAccount();
+    if (!isMonthKey(monthKey) || monthKey < state.reserveAccount.startMonth) return 0;
+    let balance = Number(state.reserveAccount.openingBalance || 0);
+    state.reserveAccount.transactions.forEach((entry) => {
+      if (entry.month > monthKey) return;
+      balance += entry.type === 'expense' ? -Number(entry.amount || 0) : Number(entry.amount || 0);
+    });
+    return roundMoney(balance);
+  }
+
+  function getReserveContributionEntry(monthKey, personId) {
+    normalizeReserveAccount();
+    return state.reserveAccount.transactions.find((entry) => entry.source === 'monthly-contribution'
+      && entry.month === monthKey && entry.personId === personId) || null;
+  }
+
+  function toggleReserveContribution(monthKey, person) {
+    if (!person || !isMonthKey(monthKey)) return;
+    normalizeReserveAccount();
+    const account = state.reserveAccount;
+    const existing = getReserveContributionEntry(monthKey, person.id);
+    if (existing) {
+      account.transactions = account.transactions.filter((entry) => entry.id !== existing.id);
+      addChangeLog('Rücklagenkonto', person.name + ': zurückgelegten Monatsbeitrag für ' + formatMonthLabel(monthKey) + ' zurückgenommen.', monthKey);
+    } else {
+      const plan = getReserveMonthlyPlan(monthKey);
+      if (!plan.active) return;
+      account.transactions.push({
+        id: generateId(),
+        date: monthKey + '-01',
+        month: monthKey,
+        type: 'deposit',
+        amount: 50,
+        source: 'monthly-contribution',
+        personId: person.id,
+        personName: person.name,
+        note: 'Monatsbeitrag ' + person.name,
+        createdAt: new Date().toISOString()
+      });
+      addChangeLog('Rücklagenkonto', person.name + ': 50,00 € für ' + formatMonthLabel(monthKey) + ' zurückgelegt.', monthKey);
+    }
+    saveState();
+    render();
+  }
+
+  function toggleReserveMonthPause(monthKey) {
+    if (!isMonthKey(monthKey)) return;
+    normalizeReserveAccount();
+    const account = state.reserveAccount;
+    if (monthKey < account.startMonth) return;
+    const index = account.pausedMonths.indexOf(monthKey);
+    if (index >= 0) {
+      account.pausedMonths.splice(index, 1);
+      addChangeLog('Rücklagenkonto', 'Monatsbeiträge für ' + formatMonthLabel(monthKey) + ' wieder aktiviert.', monthKey);
+    } else {
+      account.pausedMonths.push(monthKey);
+      addChangeLog('Rücklagenkonto', 'Monatsbeiträge für ' + formatMonthLabel(monthKey) + ' ausgesetzt.', monthKey);
+    }
+    saveState();
+    render();
+  }
+
+  function showReserveAccountEntryEditor(type) {
+    normalizeReserveAccount();
+    const settings = {
+      interest: { title: 'Zinsgutschrift eintragen', label: 'Zinsen eintragen', source: 'interest' },
+      deposit: { title: 'Zusätzliche Einzahlung eintragen', label: 'Einzahlung buchen', source: 'manual-deposit' },
+      expense: { title: 'Ausgabe aus der Rücklage eintragen', label: 'Ausgabe buchen', source: 'manual-expense' }
+    }[type];
+    if (!settings) return;
+    const content = document.createElement('div');
+    content.className = 'modal-form';
+    const startMonth = state.reserveAccount.startMonth;
+    const defaultMonth = currentMonth < startMonth ? startMonth : currentMonth;
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    dateInput.min = startMonth + '-01';
+    dateInput.value = defaultMonth + '-01';
+    const amountInput = createMoneyField('');
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.placeholder = type === 'expense' ? 'z. B. Reparatur' : (type === 'interest' ? 'z. B. Zinsgutschrift' : 'Notiz optional');
+    content.appendChild(createLabelInput('Buchungstag', dateInput));
+    content.appendChild(createLabelInput(type === 'expense' ? 'Ausgabe in €' : (type === 'interest' ? 'Zinsen in €' : 'Einzahlung in €'), amountInput));
+    content.appendChild(createLabelInput('Notiz', noteInput));
+    showModal(settings.title, content, [
+      { label: 'Abbrechen', className: 'secondary', onClick: (close) => close() },
+      {
+        label: settings.label,
+        className: type === 'expense' ? 'danger' : 'success',
+        onClick: (close) => {
+          const amount = parseMoneyInput(amountInput.value);
+          const date = String(dateInput.value || '');
+          if (!Number.isFinite(amount) || amount <= 0) return alert('Bitte einen positiven Betrag eingeben.');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !isMonthKey(date.slice(0, 7)) || date.slice(0, 7) < startMonth) {
+            return alert('Bitte ein gültiges Datum ab Januar 2027 eingeben.');
+          }
+          state.reserveAccount.transactions.push({
+            id: generateId(),
+            date,
+            month: date.slice(0, 7),
+            type,
+            amount: roundMoney(amount),
+            source: settings.source,
+            personId: '',
+            personName: '',
+            note: noteInput.value.trim(),
+            createdAt: new Date().toISOString()
+          });
+          addChangeLog('Rücklagenkonto', settings.title + ': ' + euro(amount) + ' gebucht.', date.slice(0, 7));
+          saveState();
+          close();
+          render();
+        }
+      }
+    ]);
+  }
+
+  function deleteReserveAccountEntry(entryId) {
+    normalizeReserveAccount();
+    const entry = state.reserveAccount.transactions.find((item) => item.id === entryId);
+    if (!entry) return;
+    state.reserveAccount.transactions = state.reserveAccount.transactions.filter((item) => item.id !== entryId);
+    addChangeLog('Rücklagenkonto', 'Buchung gelöscht: ' + (entry.note || entry.personName || entry.type) + '.', entry.month);
+    saveState();
+    render();
+  }
+
+  function renderReserveAccount() {
+    if (!reserveSection) return;
+    normalizeReserveAccount();
+    reserveSection.innerHTML = '';
+    const account = state.reserveAccount;
+    const plan = getReserveMonthlyPlan(currentMonth);
+    const balance = getReserveAccountBalance(currentMonth);
+    const monthEntries = account.transactions.filter((entry) => entry.month === currentMonth);
+    const interestThisMonth = roundMoney(monthEntries.filter((entry) => entry.type === 'interest')
+      .reduce((sum, entry) => sum + Number(entry.amount || 0), 0));
+    const bennySaved = plan.benny && getReserveContributionEntry(currentMonth, plan.benny.id);
+    const madeleineSaved = plan.madeleine && getReserveContributionEntry(currentMonth, plan.madeleine.id);
+    const bookedThisMonth = (bennySaved ? 50 : 0) + (madeleineSaved ? 50 : 0);
+
+    const card = createUiEl('div', 'card');
+    card.appendChild(createUiEl('h2', '', 'Rücklagenkonto · Madeleines Trade Republic'));
+    card.appendChild(createUiEl('p', 'small muted', 'Ab Januar 2027 sind 100 € monatlich eingeplant: 50 € von Benny und 50 € von Madeleine. Die Monatsbeiträge zählen im Monatsbudget mit, erhöhen den Rücklagenstand aber erst, wenn ihr sie hier als zurückgelegt markiert.'));
+    card.appendChild(createSummaryMetrics([
+      { label: 'Rücklagenstand zum ' + formatMonthLabel(currentMonth), value: euro(balance), kind: balance >= 0 ? 'success' : 'danger' },
+      { label: 'Monatsbeitrag geplant', value: euro(plan.total), hint: plan.paused ? 'Diesen Monat ausgesetzt' : (plan.started ? '50 € je Person' : 'Start ab Januar 2027') },
+      { label: 'Beitrag zurückgelegt', value: euro(bookedThisMonth), hint: 'Von ' + euro(plan.total) + ' für diesen Monat' },
+      { label: 'Zinsen in diesem Monat', value: euro(interestThisMonth), kind: interestThisMonth > 0 ? 'success' : '' }
+    ]));
+
+    if (currentMonth < account.startMonth) {
+      const startNotice = createUiEl('div', 'notice info');
+      startNotice.textContent = 'Der neue Rücklagenplan startet im Januar 2027. Bis dahin wird kein Monatsbeitrag berechnet.';
+      card.appendChild(startNotice);
+    }
+    if (!account.openingBalanceSet && currentMonth >= account.startMonth) {
+      const openingNotice = createUiEl('div', 'notice warning');
+      openingNotice.textContent = 'Wenn auf Madeleines Trade-Republic-Konto schon Geld liegt, tragt es unten als Startguthaben zum Januar 2027 ein. Der neue Verlauf wird ab diesem Stand berechnet.';
+      card.appendChild(openingNotice);
+    }
+
+    const contributionCard = createUiEl('div', 'sub-card');
+    contributionCard.appendChild(createUiEl('h3', '', 'Monatsbeiträge'));
+    contributionCard.appendChild(createUiEl('p', 'small muted', plan.paused
+      ? 'Der Beitrag ist für diesen Monat ausgesetzt. Bereits zurückgelegte Beträge bleiben bestehen.'
+      : 'Markiert jeden 50-€-Beitrag erst, wenn er tatsächlich auf Madeleines Trade-Republic-Konto zurückgelegt wurde.'));
+    const contributionRows = createUiEl('div', 'row');
+    [
+      { person: plan.benny, saved: plan.bennySaved },
+      { person: plan.madeleine, saved: plan.madeleineSaved }
+    ].filter((item) => item.person).forEach((item) => {
+      const button = createActionButton(
+        item.saved ? item.person.name + ': 50 € zurückgelegt · zurücknehmen' : (plan.paused ? item.person.name + ': diesen Monat ausgesetzt' : item.person.name + ': 50 € zurückgelegt markieren'),
+        item.saved ? 'secondary' : 'success',
+        () => toggleReserveContribution(currentMonth, item.person),
+        !item.saved && !plan.active
+      );
+      contributionRows.appendChild(button);
+    });
+    contributionCard.appendChild(contributionRows);
+    const pauseButton = createActionButton(
+      plan.paused ? 'Monatsbeiträge wieder aktivieren' : 'Diesen Monat aussetzen',
+      plan.paused ? 'secondary' : 'secondary',
+      () => toggleReserveMonthPause(currentMonth),
+      !plan.started
+    );
+    contributionCard.appendChild(pauseButton);
+    card.appendChild(contributionCard);
+
+    const openingCard = createUiEl('div', 'sub-card');
+    openingCard.appendChild(createUiEl('h3', '', 'Startguthaben zum 01.01.2027'));
+    openingCard.appendChild(createUiEl('p', 'small muted', 'Tragt hier den bestehenden Stand auf Madeleines Trade-Republic-Konto ein, falls ihr mit einem Guthaben startet.'));
+    const openingRow = createUiEl('div', 'row');
+    const openingInput = createMoneyField(account.openingBalance);
+    openingRow.appendChild(createLabelInput('Startbetrag in €', openingInput));
+    openingRow.appendChild(createActionButton('Startguthaben speichern', 'secondary', () => {
+      const amount = parseMoneyInput(openingInput.value);
+      if (!Number.isFinite(amount) || amount < 0) return alert('Bitte einen gültigen Startbetrag ab 0 € eingeben.');
+      account.openingBalance = roundMoney(amount);
+      account.openingBalanceSet = true;
+      addChangeLog('Rücklagenkonto', 'Startguthaben zum Januar 2027 auf ' + euro(account.openingBalance) + ' gesetzt.', '2027-01');
+      saveState();
+      render();
+    }));
+    openingCard.appendChild(openingRow);
+    card.appendChild(openingCard);
+
+    const entryActions = createUiEl('div', 'row');
+    entryActions.appendChild(createActionButton('Zinsen eintragen', 'success', () => showReserveAccountEntryEditor('interest')));
+    entryActions.appendChild(createActionButton('Zusätzliche Einzahlung', 'secondary', () => showReserveAccountEntryEditor('deposit')));
+    entryActions.appendChild(createActionButton('Ausgabe eintragen', 'danger', () => showReserveAccountEntryEditor('expense')));
+    card.appendChild(entryActions);
+
+    const historyCard = createUiEl('div', 'sub-card');
+    historyCard.appendChild(createUiEl('h3', '', 'Buchungen bis ' + formatMonthLabel(currentMonth)));
+    const historyTable = document.createElement('table');
+    historyTable.className = 'list-table compact-table';
+    historyTable.innerHTML = '<thead><tr><th>Datum</th><th>Buchung</th><th>Betrag</th><th>Notiz</th><th>Aktion</th></tr></thead>';
+    const historyBody = document.createElement('tbody');
+    account.transactions
+      .filter((entry) => entry.month <= currentMonth)
+      .slice()
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+      .forEach((entry) => {
+        const tr = document.createElement('tr');
+        const kind = entry.source === 'monthly-contribution' ? 'Monatsbeitrag · ' + (entry.personName || 'Person')
+          : (entry.type === 'interest' ? 'Zinsgutschrift' : (entry.type === 'expense' ? 'Ausgabe' : 'Einzahlung'));
+        const amountText = (entry.type === 'expense' ? '− ' : '+ ') + euro(entry.amount);
+        tr.appendChild(createUiEl('td', '', entry.date));
+        tr.appendChild(createUiEl('td', '', kind));
+        tr.appendChild(createUiEl('td', '', amountText));
+        tr.appendChild(createUiEl('td', '', entry.note || '–'));
+        const actionCell = createUiEl('td');
+        actionCell.appendChild(createActionButton('Löschen', 'danger compact', () => deleteReserveAccountEntry(entry.id)));
+        tr.appendChild(actionCell);
+        historyBody.appendChild(tr);
+      });
+    if (!historyBody.children.length) {
+      const tr = document.createElement('tr');
+      const td = createUiEl('td', 'small muted', currentMonth < account.startMonth ? 'Ab Januar 2027 erscheinen hier eure Buchungen.' : 'Noch keine Buchungen in diesem Rücklagenkonto.');
+      td.colSpan = 5;
+      tr.appendChild(td);
+      historyBody.appendChild(tr);
+    }
+    historyTable.appendChild(historyBody);
+    historyCard.appendChild(historyTable);
+    card.appendChild(historyCard);
+    reserveSection.appendChild(card);
+  }
+
+  function getBrowserStorageInfo() {
     if (!state.appMeta || typeof state.appMeta !== 'object') {
       state.appMeta = {
         selectedMonth: '',
@@ -4714,6 +5037,19 @@
       // damit der Monatsrest nicht zu hoch wirkt.
       unassignedPersonalDue += amount;
     });
+    const reservePlan = getReserveMonthlyPlan(monthKey);
+    if (reservePlan.bennyAmount > 0) {
+      const bennyData = personsData.find((pd) => pd.person.id === (reservePlan.benny && reservePlan.benny.id))
+        || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('benny'));
+      if (bennyData) bennyData.personalDue += reservePlan.bennyAmount;
+      else unassignedPersonalDue += reservePlan.bennyAmount;
+    }
+    if (reservePlan.madeleineAmount > 0) {
+      const madeleineData = personsData.find((pd) => pd.person.id === (reservePlan.madeleine && reservePlan.madeleine.id))
+        || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('madeleine'));
+      if (madeleineData) madeleineData.personalDue += reservePlan.madeleineAmount;
+      else unassignedPersonalDue += reservePlan.madeleineAmount;
+    }
     personsData.forEach((pd) => {
       pd.income = roundMoney(pd.income);
       pd.commonShare = roundMoney(pd.commonShare);
@@ -5292,6 +5628,7 @@
   const monthCloseSection = document.getElementById('monthclose');
   const dataCheckSection = document.getElementById('datacheck');
   const forecastSection = document.getElementById('forecast');
+  const reserveSection = document.getElementById('reserves');
   const saveSection = document.getElementById('save');
   const taxRefundSection = document.getElementById('taxrefund');
   const globalMonthBar = document.getElementById('globalMonthBar');
@@ -9401,6 +9738,7 @@
       monthclose: ['Monatsabschluss', monthCloseSection, renderMonthClose],
       datacheck: ['Datencheck', dataCheckSection, renderDataCheck],
       forecast: ['Vorschau & Simulation', forecastSection, renderForecast],
+      reserves: ['Rücklagen', reserveSection, renderReserveAccount],
       save: ['Sichern', saveSection, renderSave]
     };
     const step = renderMap[currentSection] || renderMap.overview;
@@ -12170,7 +12508,7 @@
     card.appendChild(h);
     const p = document.createElement('p');
     p.className = 'small muted';
-    p.textContent = 'Die Vorschau zeigt den sicheren Monatsrest nach deinen aktuellen Daten. Offene sonstige Ausgaben werden vorsorglich mit abgezogen, ohne Bankstände zu verändern. Die Simulation verändert nichts an den echten Daten.';
+    p.textContent = 'Die Vorschau zeigt den sicheren Monatsrest nach deinen aktuellen Daten. Offene sonstige Ausgaben werden vorsorglich mit abgezogen, ohne Bankstände zu verändern. Die Simulation verändert nichts an den echten Daten. Ab Januar 2027 sind die Trade-Republic-Beiträge von je 50 € für Benny und Madeleine als persönliche Ausgaben eingeplant; ausgesetzte Monate entfallen.';
     card.appendChild(p);
 
     const horizonRow = document.createElement('div');
@@ -12228,7 +12566,7 @@
 
     const table = document.createElement('table');
     table.className = 'list-table';
-    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben inkl. TR-Rücklage</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
     const tbody = document.createElement('tbody');
     months.forEach(({ key, label }) => {
       const rawDetails = hasScenario ? computeMonthDetailsWithScenario(key) : computeMonthDetails(key);
