@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.38
+/* * Haushaltsplaner Version 3.39
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.38';
+  const APP_VERSION = '3.39';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -1357,7 +1357,7 @@
     const existing = getReserveContributionEntry(monthKey, person.id);
     if (existing) {
       account.transactions = account.transactions.filter((entry) => entry.id !== existing.id);
-      addChangeLog('Rücklagenkonto', person.name + ': zurückgelegten Monatsbeitrag für ' + formatMonthLabel(monthKey) + ' zurückgenommen.', monthKey);
+      addChangeLog('Rücklagenkonto', person.name + ': bezahlten Monatsbeitrag für ' + formatMonthLabel(monthKey) + ' zurückgenommen.', monthKey);
     } else {
       const plan = getReserveMonthlyPlan(monthKey);
       if (!plan.active) return;
@@ -1373,7 +1373,7 @@
         note: 'Monatsbeitrag ' + person.name,
         createdAt: new Date().toISOString()
       });
-      addChangeLog('Rücklagenkonto', person.name + ': 50,00 € für ' + formatMonthLabel(monthKey) + ' zurückgelegt.', monthKey);
+      addChangeLog('Rücklagenkonto', person.name + ': 50,00 € für ' + formatMonthLabel(monthKey) + ' als bezahlt markiert.', monthKey);
     }
     saveState();
     render();
@@ -1478,11 +1478,11 @@
 
     const card = createUiEl('div', 'card');
     card.appendChild(createUiEl('h2', '', 'Rücklagenkonto · Madeleines Trade Republic'));
-    card.appendChild(createUiEl('p', 'small muted', 'Ab Januar 2027 sind 100 € monatlich eingeplant: 50 € von Benny und 50 € von Madeleine. Die Monatsbeiträge zählen im Monatsbudget mit, erhöhen den Rücklagenstand aber erst, wenn ihr sie hier als zurückgelegt markiert.'));
+    card.appendChild(createUiEl('p', 'small muted', 'Ab Januar 2027 sind 100 € monatlich eingeplant: 50 € von Benny und 50 € von Madeleine. Die Monatsbeiträge zählen im Monatsbudget mit. Sobald du einen Beitrag als bezahlt markierst, steigt der Rücklagenstand automatisch um 50 €.'));
     card.appendChild(createSummaryMetrics([
       { label: 'Rücklagenstand zum ' + formatMonthLabel(currentMonth), value: euro(balance), kind: balance >= 0 ? 'success' : 'danger' },
       { label: 'Monatsbeitrag geplant', value: euro(plan.total), hint: plan.paused ? 'Diesen Monat ausgesetzt' : (plan.started ? '50 € je Person' : 'Start ab Januar 2027') },
-      { label: 'Beitrag zurückgelegt', value: euro(bookedThisMonth), hint: 'Von ' + euro(plan.total) + ' für diesen Monat' },
+      { label: 'Beitrag bezahlt', value: euro(bookedThisMonth), hint: 'Von ' + euro(plan.total) + ' für diesen Monat' },
       { label: 'Zinsen in diesem Monat', value: euro(interestThisMonth), kind: interestThisMonth > 0 ? 'success' : '' }
     ]));
 
@@ -1500,15 +1500,15 @@
     const contributionCard = createUiEl('div', 'sub-card');
     contributionCard.appendChild(createUiEl('h3', '', 'Monatsbeiträge'));
     contributionCard.appendChild(createUiEl('p', 'small muted', plan.paused
-      ? 'Der Beitrag ist für diesen Monat ausgesetzt. Bereits zurückgelegte Beträge bleiben bestehen.'
-      : 'Markiert jeden 50-€-Beitrag erst, wenn er tatsächlich auf Madeleines Trade-Republic-Konto zurückgelegt wurde.'));
+      ? 'Die Monatsbeiträge sind diesen Monat ausgesetzt. Bereits bezahlte Beiträge bleiben im Rücklagenstand.'
+      : 'Klicke pro Person auf „bezahlt“, sobald der 50-€-Beitrag überwiesen wurde. Dann wird er automatisch zum Rücklagenstand addiert.'));
     const contributionRows = createUiEl('div', 'row');
     [
       { person: plan.benny, saved: plan.bennySaved },
       { person: plan.madeleine, saved: plan.madeleineSaved }
     ].filter((item) => item.person).forEach((item) => {
       const button = createActionButton(
-        item.saved ? item.person.name + ': 50 € zurückgelegt · zurücknehmen' : (plan.paused ? item.person.name + ': diesen Monat ausgesetzt' : item.person.name + ': 50 € zurückgelegt markieren'),
+        item.saved ? item.person.name + ': 50 € bezahlt · zurücknehmen' : (plan.paused ? item.person.name + ': diesen Monat ausgesetzt' : item.person.name + ': 50 € als bezahlt markieren'),
         item.saved ? 'secondary' : 'success',
         () => toggleReserveContribution(currentMonth, item.person),
         !item.saved && !plan.active
@@ -1561,7 +1561,7 @@
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
       .forEach((entry) => {
         const tr = document.createElement('tr');
-        const kind = entry.source === 'monthly-contribution' ? 'Monatsbeitrag · ' + (entry.personName || 'Person')
+        const kind = entry.source === 'monthly-contribution' ? 'Monatsbeitrag bezahlt · ' + (entry.personName || 'Person')
           : (entry.type === 'interest' ? 'Zinsgutschrift' : (entry.type === 'expense' ? 'Ausgabe' : 'Einzahlung'));
         const amountText = (entry.type === 'expense' ? '− ' : '+ ') + euro(entry.amount);
         tr.appendChild(createUiEl('td', '', entry.date));
