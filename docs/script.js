@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.40
+/* * Haushaltsplaner Version 3.42
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.41';
+  const APP_VERSION = '3.42';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -8596,6 +8596,23 @@
     return balance;
   }
 
+  function getFuelClosedRollingBalanceBefore(monthKey) {
+    if (!isMonthKey(monthKey) || monthKey <= TANK_ROLLING_START_MONTH) return 0;
+    let balance = 0;
+    const monthCount = monthDiff(TANK_ROLLING_START_MONTH, monthKey);
+    for (let index = 0; index < monthCount; index += 1) {
+      const month = addMonths(TANK_ROLLING_START_MONTH, index);
+      if (!isMonthClosed(month)) {
+        balance = 0;
+        continue;
+      }
+      const paid = getFuelTopUpPaidAmount(month);
+      const spent = Number(getTankReceiptHouseholdStatsForMonth(month).netCost || 0);
+      balance = roundMoney(balance + paid - spent);
+    }
+    return balance;
+  }
+
   function calculateBudgetTopUp(type, monthKey = currentMonth) {
     const active = isBudgetTopUpActive(type, monthKey);
     let target = 0;
@@ -8616,7 +8633,7 @@
     }
     const rollingFuel = type === 'fuel' && isMonthKey(monthKey) && monthKey >= TANK_ROLLING_START_MONTH;
     const balance = active && type !== 'groceries'
-      ? (rollingFuel ? getFuelRollingBalanceBefore(monthKey) : getBudgetTopUpBalance(type, monthKey))
+      ? (rollingFuel ? getFuelClosedRollingBalanceBefore(monthKey) : getBudgetTopUpBalance(type, monthKey))
       : 0;
     const missing = Math.max(0, target - balance);
     const topUp = active
@@ -8652,7 +8669,11 @@
   function getFuelPoolLiveStatus(monthKey = currentMonth) {
     const calc = getFuelTopUpAllocation(monthKey);
     const receipts = getTankReceiptHouseholdStatsForMonth(monthKey);
-    const openingBalance = roundMoney(Number(calc.balance || 0));
+    const openingBalance = roundMoney(Number(
+      isMonthKey(monthKey) && monthKey >= TANK_ROLLING_START_MONTH
+        ? getFuelRollingBalanceBefore(monthKey)
+        : calc.balance || 0
+    ));
     const paidTopUp = getFuelTopUpPaidAmount(monthKey);
     const funded = roundMoney(openingBalance + paidTopUp);
     const spent = roundMoney(Number(receipts.netCost || 0));
@@ -8739,9 +8760,24 @@
     return balance;
   }
 
+  function getGroceryClosedRollingBalanceBefore(monthKey) {
+    if (!isMonthKey(monthKey) || monthKey <= GROCERY_ROLLING_START_MONTH) return 0;
+    let balance = 0;
+    const monthCount = monthDiff(GROCERY_ROLLING_START_MONTH, monthKey);
+    for (let index = 0; index < monthCount; index += 1) {
+      const month = addMonths(GROCERY_ROLLING_START_MONTH, index);
+      if (!isMonthClosed(month)) {
+        balance = 0;
+        continue;
+      }
+      balance = roundMoney(balance + getGroceryMonthPaidTotal(month) - getGroceryMonthSpentTotal(month));
+    }
+    return balance;
+  }
+
   function getGroceryCatchUpAmount(monthKey) {
     if (!isMonthKey(monthKey) || monthKey <= GROCERY_ROLLING_START_MONTH) return 0;
-    const balanceBefore = getGroceryRollingBalanceBefore(monthKey);
+    const balanceBefore = getGroceryClosedRollingBalanceBefore(monthKey);
     return roundMoney(-balanceBefore);
   }
 
@@ -8756,7 +8792,7 @@
 
   function getGroceryTopUpAllocation(monthKey = currentMonth) {
     const baseCalc = calculateBudgetTopUp('groceries', monthKey);
-    const carryIn = getGroceryRollingBalanceBefore(monthKey);
+    const carryIn = getGroceryClosedRollingBalanceBefore(monthKey);
     const catchUp = baseCalc.active ? getGroceryCatchUpAmount(monthKey) : 0;
     const calc = { ...baseCalc, topUp: roundMoney(Math.max(0, baseCalc.topUp + catchUp)), carryIn, catchUp };
     const posts = getFoodMoneyPosts().filter((post) => isPostActiveInMonth(post, monthKey));
@@ -12966,6 +13002,7 @@
     const details = buildMonthCloseSnapshot(monthKey, options);
     if (!state.monthlyClosings || typeof state.monthlyClosings !== 'object') state.monthlyClosings = {};
     state.monthlyClosings[monthKey] = details;
+    syncIncomeBasedSharedTopUps(nextMonth(monthKey), 36);
     // Neue Rücklagenlogik ab 1.83: Der Monatsabschluss speichert nur den Beleg.
     // Rücklagen-Posten werden gezielt im Bereich „Rücklagen & Töpfe“ eingezahlt.
     const transferText = monthKey >= CARRYOVER_START_MONTH
@@ -12985,6 +13022,7 @@
       ? `; der Übertrag nach ${formatMonthLabel(previousClosing.carryoverToMonth || nextMonth(monthKey))} wurde entfernt`
       : '';
     addChangeLog('Monatsabschluss', `Monatsabschluss zurückgesetzt${transferText}`, monthKey);
+    syncIncomeBasedSharedTopUps(nextMonth(monthKey), 36);
     saveState();
   }
 
@@ -15663,7 +15701,7 @@ function showPersonalEditor(personId, editPost) {
     const forecastCard = document.createElement('div');
     forecastCard.className = 'card tank-forecast-card';
     forecastCard.appendChild(createUiEl('h3', '', '1. Monatsprognose'));
-    forecastCard.appendChild(createUiEl('p', 'small muted', 'Ab November wird das Ziel aus dem rollenden 12-Monats-Schnitt berechnet. Echte Monate und ergänzte Prognosemonate sind getrennt ausgewiesen; nur das Monatsziel wird auf volle 10 € aufgerundet, Überträge werden centgenau verrechnet.'));
+    forecastCard.appendChild(createUiEl('p', 'small muted', 'Ab November wird das Ziel aus dem rollenden 12-Monats-Schnitt berechnet. Echte Monate und ergänzte Prognosemonate sind getrennt ausgewiesen; nur das Monatsziel wird auf volle 10 € aufgerundet. Überträge aus abgeschlossenen Vormonaten werden centgenau verrechnet; bis zum Abschluss wird das volle Monatsziel eingeplant.'));
     forecastCard.appendChild(createSummaryMetrics([
       { label: '12-Monats-Durchschnitt', value: euro(groceryAverage.average), hint: `${euro(groceryAverage.total)} echt · ${euro(groceryAverage.baseline * groceryAverage.projectedCount)} Prognose` },
       { label: 'Monatsziel', value: euro(calc.target), kind: calc.target > 0 ? 'success' : 'warning', hint: manualTarget != null ? 'manuell festgelegt' : `${groceryAverage.realCount} echt + ${groceryAverage.projectedCount} Prognose · auf 10 € gerundet` },
@@ -15732,7 +15770,7 @@ function showPersonalEditor(personId, editPost) {
     expenseHeader.appendChild(addExpenseBtn);
     remainingCard.appendChild(expenseHeader);
     remainingCard.appendChild(createUiEl('p', 'small muted', rollingBalanceEnabled
-      ? 'Der Kontorest wird centgenau übernommen: Vormonatsrest + Einzahlungen aufs Einkaufskonto − Einkäufe, die von diesem Konto bezahlt wurden. Giro-Einkäufe zählen zum 12-Monats-Ziel und mindern den Anteil der zahlenden Person. Das Monatsziel wird auf volle 10 € aufgerundet.'
+      ? 'Der tatsächliche Kontorest wird centgenau angezeigt. Für die geplante Einzahlung werden nur Überträge aus abgeschlossenen Vormonaten berücksichtigt; bis zum Monatsabschluss wird das volle Monatsziel eingeplant. Giro-Einkäufe zählen zum 12-Monats-Ziel und mindern den Anteil der zahlenden Person.'
       : 'Erfasse hier jeden Einkauf und wähle das zahlende Konto. Einkäufe vom Girokonto mindern den Anteil der zahlenden Person; Einkäufe vom Einkaufsgeldkonto mindern den dort verfügbaren Betrag.'));
     remainingCard.appendChild(createSummaryMetrics(rollingBalanceEnabled ? [
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
@@ -17086,7 +17124,7 @@ function showPersonalEditor(personId, editPost) {
     const card = document.createElement('div');
     card.className = 'card';
     card.appendChild(createUiEl('h3', '', '2. Bisher bezahlt'));
-    card.appendChild(createUiEl('p', 'small muted', 'Der Tanktopf läuft ab Oktober automatisch weiter. Nur das Monatsziel wird auf volle 10 € aufgerundet; Guthaben und Fehlbeträge aus dem Vormonat werden centgenau verrechnet.'));
+    card.appendChild(createUiEl('p', 'small muted', 'Der Tanktopf läuft ab Oktober automatisch weiter. Nur das Monatsziel wird auf volle 10 € aufgerundet. Guthaben und Fehlbeträge aus abgeschlossenen Vormonaten werden centgenau verrechnet; bis zum Monatsabschluss wird das volle Monatsziel eingeplant.'));
 
     const calc = getFuelTopUpAllocation(currentMonth);
     const live = getFuelPoolLiveStatus(currentMonth);
