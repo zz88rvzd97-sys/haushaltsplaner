@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.40';
+  const APP_VERSION = '3.41';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -154,6 +154,10 @@
       (state.groceryExpenses || []).forEach((expense) => {
         addKey(expense && expense.month);
         addFromDate(expense && expense.date);
+      });
+      (state.groceryAdjustments || []).forEach((adjustment) => {
+        addKey(adjustment && adjustment.month);
+        addFromDate(adjustment && adjustment.date);
       });
       (state.additionalFunds || []).forEach((entry) => addKey(entry && entry.month));
       (state.smokingExpenses || []).forEach((expense) => {
@@ -936,6 +940,7 @@
     additionalFunds: [],
     taxRefunds: [],
     groceryExpenses: [],
+    groceryAdjustments: [],
     selfEmployment: {
       businessName: '',
       taxMode: 'small_business',
@@ -1108,6 +1113,7 @@
       + (Array.isArray(obj.accounts) ? obj.accounts.length * 4 : 0)
       + (Array.isArray(obj.taxRefunds) ? obj.taxRefunds.length * 4 : 0)
       + (Array.isArray(obj.groceryExpenses) ? obj.groceryExpenses.length * 2 : 0)
+      + (Array.isArray(obj.groceryAdjustments) ? obj.groceryAdjustments.length * 2 : 0)
       + (Array.isArray(obj.smokingExpenses) ? obj.smokingExpenses.length * 2 : 0)
       + (obj.selfEmployment && Array.isArray(obj.selfEmployment.entries) ? obj.selfEmployment.entries.length * 3 : 0)
       + (obj.selfEmployment && Array.isArray(obj.selfEmployment.recurringExpenses) ? obj.selfEmployment.recurringExpenses.length * 2 : 0)
@@ -1173,11 +1179,13 @@
     if (!Array.isArray(state.additionalFunds)) state.additionalFunds = [];
     if (!Array.isArray(state.taxRefunds)) state.taxRefunds = [];
     if (!Array.isArray(state.groceryExpenses)) state.groceryExpenses = [];
+    if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
     if (!Array.isArray(state.contracts)) state.contracts = [];
     if (!Array.isArray(state.contractSuggestionDismissals)) state.contractSuggestionDismissals = [];
     normalizeSelfEmployment();
     normalizeAllTaxRefunds();
     normalizeGroceryExpenses();
+    normalizeGroceryAdjustments();
     normalizeTankClosedMonths();
     normalizeBudgetTopUpsConfig();
     normalizeCommonAccountConfig();
@@ -7603,15 +7611,69 @@
     state.groceryExpenses = getGroceryExpenses().filter((entry) => entry.id !== expenseId);
   }
 
+  function normalizeGroceryAdjustment(adjustment) {
+    if (!adjustment || typeof adjustment !== 'object') return null;
+    const amount = parseMoneyInput(adjustment.amount || 0);
+    if (!Number.isFinite(amount) || !(amount > 0)) return null;
+    const date = typeof adjustment.date === 'string' ? adjustment.date : '';
+    const month = isMonthKey(adjustment.month) ? adjustment.month : getMonthKeyFromDateValue(date, dateToMonthKey(new Date()));
+    return {
+      id: typeof adjustment.id === 'string' && adjustment.id ? adjustment.id : generateId(),
+      month,
+      date,
+      amount: roundMoney(amount),
+      note: typeof adjustment.note === 'string' ? adjustment.note.trim() : ''
+    };
+  }
+
+  function normalizeGroceryAdjustments() {
+    if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
+    state.groceryAdjustments = state.groceryAdjustments
+      .map(normalizeGroceryAdjustment)
+      .filter(Boolean)
+      .sort((a, b) => String(b.date || b.month).localeCompare(String(a.date || a.month)));
+  }
+
+  function getGroceryAdjustments() {
+    normalizeGroceryAdjustments();
+    return state.groceryAdjustments;
+  }
+
+  function upsertGroceryAdjustment(adjustment) {
+    const normalized = normalizeGroceryAdjustment(adjustment);
+    if (!normalized) return null;
+    state.groceryAdjustments = getGroceryAdjustments().filter((entry) => entry.id !== normalized.id);
+    state.groceryAdjustments.push(normalized);
+    normalizeGroceryAdjustments();
+    return normalized;
+  }
+
+  function deleteGroceryAdjustment(adjustmentId) {
+    state.groceryAdjustments = getGroceryAdjustments().filter((entry) => entry.id !== adjustmentId);
+  }
+
+  function getGroceryAdjustmentTotal(monthKey) {
+    return roundMoney(getGroceryAdjustments()
+      .filter((adjustment) => adjustment.month === monthKey)
+      .reduce((sum, adjustment) => sum + Number(adjustment.amount || 0), 0));
+  }
+
   function getGroceryMonthlyTotals() {
     const totals = new Map();
     getGroceryExpenses().forEach((expense) => {
-      const row = totals.get(expense.month) || { month: expense.month, amount: 0, count: 0 };
-      row.amount += Number(expense.amount || 0);
+      const row = totals.get(expense.month) || { month: expense.month, grossAmount: 0, adjustment: 0, amount: 0, count: 0 };
+      row.grossAmount += Number(expense.amount || 0);
       row.count += 1;
       totals.set(expense.month, row);
     });
-    return Array.from(totals.values()).sort((a, b) => b.month.localeCompare(a.month));
+    getGroceryAdjustments().forEach((adjustment) => {
+      const row = totals.get(adjustment.month) || { month: adjustment.month, grossAmount: 0, adjustment: 0, amount: 0, count: 0 };
+      row.adjustment += Number(adjustment.amount || 0);
+      totals.set(adjustment.month, row);
+    });
+    return Array.from(totals.values())
+      .map((row) => ({ ...row, grossAmount: roundMoney(row.grossAmount), adjustment: roundMoney(row.adjustment), amount: roundMoney(Math.max(0, row.grossAmount - row.adjustment)) }))
+      .sort((a, b) => b.month.localeCompare(a.month));
   }
 
   function getSmokingBudgetPosts() {
@@ -8660,9 +8722,10 @@
   }
 
   function getGroceryMonthSpentTotal(monthKey) {
-    return roundMoney(getGroceryExpenses()
+    const poolExpenses = getGroceryExpenses()
       .filter((expense) => expense.month === monthKey && expense.fundingSource !== 'personal_giro')
-      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+    return roundMoney(Math.max(0, poolExpenses - getGroceryAdjustmentTotal(monthKey)));
   }
 
   function getGroceryRollingBalanceBefore(monthKey) {
@@ -12166,10 +12229,13 @@
       return sum + Number(getEffectiveAmountForMonth(post, monthKey) || 0);
     }, 0));
     const groceryExpenses = getGroceryExpenses().filter((expense) => expense.month === monthKey);
-    const grocerySpent = roundMoney(groceryExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
-    const groceryPoolSpent = roundMoney(groceryExpenses
+    const groceryAdjustment = getGroceryAdjustmentTotal(monthKey);
+    const groceryGrossSpent = roundMoney(groceryExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const grocerySpent = roundMoney(Math.max(0, groceryGrossSpent - groceryAdjustment));
+    const groceryPoolGrossSpent = roundMoney(groceryExpenses
       .filter((expense) => expense.fundingSource !== 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const groceryPoolSpent = roundMoney(Math.max(0, groceryPoolGrossSpent - groceryAdjustment));
     const groceryPersonalPaid = roundMoney(groceryExpenses
       .filter((expense) => expense.fundingSource === 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
@@ -12203,7 +12269,7 @@
       ...(monthKey >= GROCERY_ROLLING_START_MONTH
         ? [{ label: 'Rest Einkaufsgeld Vormonat', value: euro(groceryOpeningBalance), hint: 'centgenau übernommen' }]
         : []),
-      { label: 'Einkäufe gesamt', value: euro(grocerySpent), hint: `${euro(groceryPoolSpent)} vom Topf · ${euro(groceryPersonalPaid)} vom Giro` },
+      { label: 'Einkäufe gesamt', value: euro(grocerySpent), hint: `${euro(groceryPoolSpent)} vom Topf · ${euro(groceryPersonalPaid)} vom Giro · ${euro(groceryAdjustment)} Ausgleich` },
       { label: 'Giro-Einkäufe angerechnet', value: euro(groceryPersonalPaid), hint: 'beim zahlenden Anteil' },
       {
         label: groceryAvailable < 0 ? 'Einkaufsgeld fehlt' : 'Einkaufsgeld verfügbar',
@@ -15493,6 +15559,78 @@ function showPersonalEditor(personId, editPost) {
     ]);
   }
 
+  function showGroceryAdjustmentEditor(adjustment = null) {
+    const isNew = !adjustment;
+    const today = new Date();
+    const todayValue = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    const item = adjustment || {
+      id: generateId(),
+      month: currentMonth,
+      date: todayValue,
+      amount: 0,
+      note: ''
+    };
+    const content = document.createElement('div');
+    content.className = 'modal-form';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    dateInput.value = item.date || (isNew ? todayValue : (item.month || currentMonth) + '-01');
+    const amountInput = document.createElement('input');
+    amountInput.type = 'text';
+    amountInput.inputMode = 'decimal';
+    amountInput.value = item.amount ? formatNumberInput(item.amount) : '';
+    amountInput.placeholder = 'z. B. 138,30';
+    row.appendChild(createLabelInput('Datum des Ausgleichs', dateInput));
+    row.appendChild(createLabelInput('Ausgleichsbetrag', amountInput));
+    content.appendChild(row);
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.value = item.note || '';
+    noteInput.placeholder = 'z. B. vom Firmenkonto für nicht zugehörige Käufe';
+    content.appendChild(createLabelInput('Notiz', noteInput));
+    const hint = document.createElement('p');
+    hint.className = 'small muted';
+    hint.textContent = 'Der Betrag wird von den Einkaufsgeldausgaben dieses Monats und vom 12-Monats-Durchschnitt abgezogen. Er ist weder Einkauf noch Einzahlung; der Einkaufsgeld-Topf wird entsprechend entlastet.';
+    content.appendChild(hint);
+    showModal(isNew ? 'Einkaufsgeld-Ausgleich erfassen' : 'Einkaufsgeld-Ausgleich ändern', content, [
+      { label: 'Abbrechen', className: 'secondary', onClick: (close) => close() },
+      {
+        label: 'Speichern',
+        className: 'primary',
+        onClick: (close) => {
+          const amount = parseMoneyInput(amountInput.value);
+          if (!dateInput.value) return alert('Bitte ein Datum eintragen.');
+          if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
+          const month = getMonthKeyFromDateValue(dateInput.value, currentMonth);
+          const duplicate = getGroceryAdjustments().find((entry) => entry.id !== item.id
+            && entry.date === dateInput.value
+            && Math.abs(Number(entry.amount || 0) - amount) < 0.005);
+          if (duplicate && !confirm('Möglicher Doppeleintrag: Ein Ausgleich über ' + euro(duplicate.amount) + ' vom ' + formatSelfEmploymentDate(duplicate.date) + ' ist bereits erfasst. Trotzdem hinzufügen?')) return;
+          const saved = upsertGroceryAdjustment({
+            id: item.id,
+            month,
+            date: dateInput.value,
+            amount,
+            note: noteInput.value.trim()
+          });
+          if (!saved) return alert('Der Ausgleich konnte nicht gespeichert werden.');
+          addChangeLog('Einkaufsgeld', (isNew ? 'Ausgleich erfasst' : 'Ausgleich geändert') + ': −' + euro(saved.amount) + ' bei den Einkäufen.', saved.month);
+          if (!isNew && item.month && item.month !== saved.month) {
+            syncGroceryTopUpExpense(item.month, { silent: true });
+            syncFutureGroceryTopUps(item.month);
+          }
+          syncGroceryTopUpExpense(saved.month, { silent: true });
+          syncFutureGroceryTopUps(saved.month);
+          saveState();
+          close();
+          render();
+        }
+      }
+    ]);
+  }
+
   function renderGroceryTopUpCard(parent) {
     normalizeBudgetTopUpsConfig();
     const calc = getGroceryTopUpAllocation(currentMonth);
@@ -15507,10 +15645,14 @@ function showPersonalEditor(personId, editPost) {
     const personalGiroPaid = Number(calc.personalPaid || 0);
     const stillToPay = roundMoney(Number(calc.remainingTopUp || 0));
     const currentExpenses = getGroceryExpenses().filter((expense) => expense.month === currentMonth);
-    const spentTotal = roundMoney(currentExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
-    const poolSpentTotal = roundMoney(currentExpenses
+    const currentAdjustments = getGroceryAdjustments().filter((adjustment) => adjustment.month === currentMonth);
+    const adjustmentTotal = getGroceryAdjustmentTotal(currentMonth);
+    const grossSpentTotal = roundMoney(currentExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const spentTotal = roundMoney(Math.max(0, grossSpentTotal - adjustmentTotal));
+    const poolGrossSpentTotal = roundMoney(currentExpenses
       .filter((expense) => expense.fundingSource !== 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const poolSpentTotal = roundMoney(Math.max(0, poolGrossSpentTotal - adjustmentTotal));
     const rollingBalanceEnabled = currentMonth >= GROCERY_ROLLING_START_MONTH;
     const openingBalance = rollingBalanceEnabled ? getGroceryRollingBalanceBefore(currentMonth) : 0;
     const availableTotal = roundMoney(openingBalance + paidTotal - poolSpentTotal);
@@ -15575,12 +15717,18 @@ function showPersonalEditor(personId, editPost) {
     expenseHeader.className = 'row';
     const expenseTitle = createUiEl('h3', '', '3. Einkäufe und verfügbar');
     expenseTitle.style.flex = '1 1 auto';
+    const addAdjustmentBtn = document.createElement('button');
+    addAdjustmentBtn.type = 'button';
+    addAdjustmentBtn.className = 'secondary';
+    addAdjustmentBtn.textContent = '+ Ausgleich erfassen';
+    addAdjustmentBtn.addEventListener('click', () => showGroceryAdjustmentEditor());
     const addExpenseBtn = document.createElement('button');
     addExpenseBtn.type = 'button';
     addExpenseBtn.className = 'primary';
     addExpenseBtn.textContent = '+ Einkauf erfassen';
     addExpenseBtn.addEventListener('click', () => showGroceryExpenseEditor());
     expenseHeader.appendChild(expenseTitle);
+    expenseHeader.appendChild(addAdjustmentBtn);
     expenseHeader.appendChild(addExpenseBtn);
     remainingCard.appendChild(expenseHeader);
     remainingCard.appendChild(createUiEl('p', 'small muted', rollingBalanceEnabled
@@ -15590,11 +15738,13 @@ function showPersonalEditor(personId, editPost) {
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
       { label: 'Aufs Konto eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
       { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Jetzt verfügbar' : 'Fehlbetrag', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' }
     ] : [
       { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
       { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
+      ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Noch verfügbar' : 'Über dem Eingezahlten', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' },
       { label: 'Einkäufe gesamt', value: euro(spentTotal), hint: `${currentExpenses.length} Erfassung(en)` }
@@ -15653,6 +15803,47 @@ function showPersonalEditor(personId, editPost) {
       });
       table.appendChild(tbody);
       remainingCard.appendChild(table);
+    }
+    if (currentAdjustments.length) {
+      const adjustmentTable = document.createElement('table');
+      adjustmentTable.className = 'list-table';
+      adjustmentTable.innerHTML = '<thead><tr><th>Datum</th><th>Ausgleich</th><th>Betrag</th><th>Aktion</th></tr></thead>';
+      const adjustmentBody = document.createElement('tbody');
+      currentAdjustments.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach((adjustment) => {
+        const row = document.createElement('tr');
+        row.appendChild(createUiEl('td', '', adjustment.date ? formatSelfEmploymentDate(adjustment.date) : formatMonthLabel(adjustment.month)));
+        const noteCell = document.createElement('td');
+        noteCell.appendChild(document.createTextNode(adjustment.note || 'Einkaufsgeld-Ausgleich'));
+        row.appendChild(noteCell);
+        row.appendChild(createUiEl('td', '', '−' + euro(adjustment.amount)));
+        const actionCell = document.createElement('td');
+        const editButton = document.createElement('button');
+        editButton.type = 'button';
+        editButton.className = 'secondary compact';
+        editButton.textContent = 'Ändern';
+        editButton.addEventListener('click', () => showGroceryAdjustmentEditor(adjustment));
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'danger compact';
+        deleteButton.textContent = 'Löschen';
+        deleteButton.addEventListener('click', () => {
+          if (!confirm('Einkaufsgeld-Ausgleich über ' + euro(adjustment.amount) + ' löschen?')) return;
+          deleteGroceryAdjustment(adjustment.id);
+          addChangeLog('Einkaufsgeld', 'Ausgleich gelöscht: −' + euro(adjustment.amount) + '.', adjustment.month);
+          syncGroceryTopUpExpense(adjustment.month, { silent: true });
+          syncFutureGroceryTopUps(adjustment.month);
+          saveState();
+          render();
+        });
+        actionCell.appendChild(editButton);
+        actionCell.appendChild(deleteButton);
+        row.appendChild(actionCell);
+        adjustmentBody.appendChild(row);
+      });
+      adjustmentTable.appendChild(adjustmentBody);
+      remainingCard.appendChild(createUiEl('h4', '', 'Ausgleiche'));
+      remainingCard.appendChild(createUiEl('p', 'small muted', 'Ausgleiche senken die erfassten Einkäufe und den rollenden Durchschnitt; sie zählen nicht als Einkauf oder Einzahlung.'));
+      remainingCard.appendChild(adjustmentTable);
     }
     parent.appendChild(remainingCard);
 
@@ -22062,6 +22253,7 @@ function createPotsCard() {
             if (!Array.isArray(state.bufferExpenses)) state.bufferExpenses = [];
             if (!Array.isArray(state.taxRefunds)) state.taxRefunds = [];
             if (!Array.isArray(state.groceryExpenses)) state.groceryExpenses = [];
+            if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
             if (!Array.isArray(state.smokingExpenses)) state.smokingExpenses = [];
             if (!Array.isArray(state.contracts)) state.contracts = [];
             if (!Array.isArray(state.contractSuggestionDismissals)) state.contractSuggestionDismissals = [];
