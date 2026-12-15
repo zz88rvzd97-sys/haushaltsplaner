@@ -9181,13 +9181,9 @@
     const accounts = Array.isArray(state.accounts) ? state.accounts : [];
     const accountMatches = (field) => accounts.filter((account) => {
       if (!account || typeof account !== 'object') return false;
-      const name = normalizeTextKey(account.name || '');
-      if (field === 'shared') return normalizeAccountType(account.type) === 'shared' || name.includes('gemeinschaft');
-      if (field === 'groceryFuel') return name.includes('einkauf') || name.includes('tank') || name.includes('lebensmittel');
       const owner = normalizeAccountOwner(account.owner || account.name || '');
       const expectedOwner = field.startsWith('benny') ? 'benny' : 'madeleine';
-      const expectedType = field.endsWith('Giro') ? 'checking' : 'daily';
-      return owner === expectedOwner && normalizeAccountType(account.type) === expectedType;
+      return owner === expectedOwner && normalizeAccountType(account.type) === 'checking';
     });
     ACCOUNT_BUFFER_FIELDS.forEach(({ key }) => {
       if (hasAccountBalanceAmount(balances[key])) return;
@@ -9196,9 +9192,6 @@
         balances[key] = roundMoney(matches.reduce((sum, account) => sum + Number(account.balance || 0), 0));
       }
     });
-    if (!hasAccountBalanceAmount(balances.shared) && Number(state.commonAccount && state.commonAccount.currentBalance || 0) > 0.005) {
-      balances.shared = Number(state.commonAccount.currentBalance || 0);
-    }
     return { latest, balances };
   }
 
