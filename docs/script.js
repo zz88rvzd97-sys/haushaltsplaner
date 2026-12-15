@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.39
+/* * Haushaltsplaner Version 3.40
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.39';
+  const APP_VERSION = '3.40';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -5007,7 +5007,8 @@
       person: p,
       income: roundMoney(incomeResolver(p)),
       commonShare: 0,
-      personalDue: 0
+      personalDue: 0,
+      reserveDue: 0
     }));
     let totalCommonRaw = 0;
     state.commonCosts.forEach((c) => {
@@ -5023,6 +5024,7 @@
     );
     personsData.forEach((pd) => { pd.commonShare = shareMap[pd.person.id] || 0; });
     let unassignedPersonalDue = 0;
+    let unassignedReserveDue = 0;
     state.personalCosts.forEach((pc) => {
       if (!isDue(pc, monthKey)) return;
       const amount = getEffectiveAmountForMonth(pc, monthKey);
@@ -5041,24 +5043,29 @@
     if (reservePlan.bennyAmount > 0) {
       const bennyData = personsData.find((pd) => pd.person.id === (reservePlan.benny && reservePlan.benny.id))
         || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('benny'));
-      if (bennyData) bennyData.personalDue += reservePlan.bennyAmount;
-      else unassignedPersonalDue += reservePlan.bennyAmount;
+      if (bennyData) {
+        bennyData.reserveDue += reservePlan.bennyAmount;
+      } else unassignedReserveDue += reservePlan.bennyAmount;
     }
     if (reservePlan.madeleineAmount > 0) {
       const madeleineData = personsData.find((pd) => pd.person.id === (reservePlan.madeleine && reservePlan.madeleine.id))
         || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('madeleine'));
-      if (madeleineData) madeleineData.personalDue += reservePlan.madeleineAmount;
-      else unassignedPersonalDue += reservePlan.madeleineAmount;
+      if (madeleineData) {
+        madeleineData.reserveDue += reservePlan.madeleineAmount;
+      } else unassignedReserveDue += reservePlan.madeleineAmount;
     }
     personsData.forEach((pd) => {
       pd.income = roundMoney(pd.income);
       pd.commonShare = roundMoney(pd.commonShare);
       pd.personalDue = roundMoney(pd.personalDue);
+      pd.reserveDue = roundMoney(pd.reserveDue);
     });
     const totalIncome = roundMoney(personsData.reduce((sum, pd) => sum + pd.income, 0));
     const totalCommonRounded = roundMoney(Object.values(shareMap).reduce((sum, val) => sum + val, 0));
-    const totalPersonalAssigned = roundMoney(personsData.reduce((sum, pd) => sum + pd.personalDue, 0));
-    const totalPersonal = roundMoney(totalPersonalAssigned + unassignedPersonalDue);
+    const totalPersonalAssigned = roundMoney(personsData.reduce((sum, pd) => sum + pd.personalDue + pd.reserveDue, 0));
+    const totalPersonalExpenses = roundMoney(personsData.reduce((sum, pd) => sum + pd.personalDue, 0) + unassignedPersonalDue);
+    const reserveTotal = roundMoney(personsData.reduce((sum, pd) => sum + pd.reserveDue, 0) + unassignedReserveDue);
+    const totalPersonal = roundMoney(totalPersonalAssigned + unassignedPersonalDue + unassignedReserveDue);
     const miscPaid = roundMoney(getBufferExpenseSumForMonth(monthKey));
     const miscPlanned = roundMoney(getBufferExpensePlannedSumForMonth(monthKey));
     const miscOpen = roundMoney(Math.max(miscPlanned - miscPaid, 0));
@@ -5080,7 +5087,10 @@
       totalCommonRounded,
       totalPersonal,
       totalPersonalAssigned,
+      totalPersonalExpenses,
+      reserveTotal,
       unassignedPersonalDue: roundMoney(unassignedPersonalDue),
+      unassignedReserveDue: roundMoney(unassignedReserveDue),
       carryoverIn,
       additionalFunds,
       businessIncome: businessBudget.income,
@@ -7550,6 +7560,7 @@
     if (!expense || typeof expense !== 'object') return null;
     const amount = parseMoneyInput(expense.amount || 0);
     if (!Number.isFinite(amount) || !(amount > 0)) return null;
+    const hasKnownFundingSource = expense.fundingSource === 'pool' || expense.fundingSource === 'personal_giro';
     const date = typeof expense.date === 'string' ? expense.date : '';
     const month = isMonthKey(expense.month) ? expense.month : getMonthKeyFromDateValue(date, dateToMonthKey(new Date()));
     return {
@@ -7559,7 +7570,10 @@
       name: typeof expense.name === 'string' && expense.name.trim() ? expense.name.trim() : 'Einkauf',
       amount,
       note: typeof expense.note === 'string' ? expense.note : '',
-      paymentMethod: normalizeHouseholdPaymentMethod(expense.paymentMethod)
+      paymentMethod: normalizeHouseholdPaymentMethod(expense.paymentMethod),
+      fundingSource: expense.fundingSource === 'personal_giro' ? 'personal_giro' : 'pool',
+      fundedByPersonId: typeof expense.fundedByPersonId === 'string' ? expense.fundedByPersonId : '',
+      sourceNeedsReview: hasKnownFundingSource ? expense.sourceNeedsReview === true : true
     };
   }
 
@@ -8542,24 +8556,27 @@
     const balance = active && type !== 'groceries'
       ? (rollingFuel ? getFuelRollingBalanceBefore(monthKey) : getBudgetTopUpBalance(type, monthKey))
       : 0;
-    const paidFuel = rollingFuel ? getFuelTopUpPaidAmount(monthKey) : 0;
     const missing = Math.max(0, target - balance);
-    const manualGroceryTarget = type === 'groceries' && getGroceryTargetOverride(monthKey) != null;
     const topUp = active
       ? (type === 'groceries'
         ? roundMoney(target)
-        : (rollingFuel ? (paidFuel > 0 ? paidFuel : roundMoney(missing)) : roundUpToNextFive(missing)))
+        : (rollingFuel ? roundMoney(missing) : roundUpToNextFive(missing)))
       : target;
     return { type, month: monthKey, active, target, balance, missing, topUp, source };
   }
 
   function getFuelTopUpAllocation(monthKey = currentMonth) {
     const calc = calculateBudgetTopUp('fuel', monthKey);
-    const allocations = splitExactAmount(calc.topUp, ensurePositiveAllocationWeights([
-      { id: 'benny', weight: getIncomeWeightForPerson('benny', monthKey) },
-      { id: 'madeleine', weight: getIncomeWeightForPerson('madeleine', monthKey) }
-    ]));
-    return { ...calc, allocations };
+    const paid = getFuelTopUpPaidAmount(monthKey);
+    const remainingTopUp = roundMoney(Math.max(0, Number(calc.topUp || 0) - paid));
+    const unpaidPeople = ['benny', 'madeleine']
+      .filter((personKey) => {
+        const post = getTankExpensePost(personKey);
+        return !post || !isPostPaidForMonth(post, monthKey);
+      })
+      .map((personKey) => ({ id: personKey, weight: getIncomeWeightForPerson(personKey, monthKey) }));
+    const allocations = splitExactAmount(remainingTopUp, ensurePositiveAllocationWeights(unpaidPeople));
+    return { ...calc, paid, remainingTopUp, allocations };
   }
 
   function getFuelTopUpPaidAmount(monthKey = currentMonth) {
@@ -8625,9 +8642,26 @@
     }, 0));
   }
 
+  function getGroceryPersonalGiroPaidByPerson(monthKey) {
+    const totals = {};
+    getGroceryExpenses().filter((expense) => expense.month === monthKey && expense.fundingSource === 'personal_giro')
+      .forEach((expense) => {
+        const personId = String(expense.fundedByPersonId || '');
+        if (!personId) return;
+        totals[personId] = roundMoney(Number(totals[personId] || 0) + Number(expense.amount || 0));
+      });
+    return totals;
+  }
+
+  function getGroceryPersonalGiroPaidTotal(monthKey) {
+    return roundMoney(getGroceryExpenses()
+      .filter((expense) => expense.month === monthKey && expense.fundingSource === 'personal_giro')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+  }
+
   function getGroceryMonthSpentTotal(monthKey) {
     return roundMoney(getGroceryExpenses()
-      .filter((expense) => expense.month === monthKey)
+      .filter((expense) => expense.month === monthKey && expense.fundingSource !== 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
   }
 
@@ -8663,12 +8697,31 @@
     const catchUp = baseCalc.active ? getGroceryCatchUpAmount(monthKey) : 0;
     const calc = { ...baseCalc, topUp: roundMoney(Math.max(0, baseCalc.topUp + catchUp)), carryIn, catchUp };
     const posts = getFoodMoneyPosts().filter((post) => isPostActiveInMonth(post, monthKey));
-    const weightedPosts = ensurePositiveAllocationWeights(posts.map((post) => ({
+    const paid = roundMoney(posts.reduce((sum, post) => isPostPaidForMonth(post, monthKey)
+      ? sum + Number(getEffectiveAmountForMonth(post, monthKey) || 0)
+      : sum, 0));
+    const personalPaid = getGroceryPersonalGiroPaidTotal(monthKey);
+    const remainingBeforePersonalPurchases = roundMoney(Math.max(0, Number(calc.topUp || 0) - paid));
+    const remainingTopUp = roundMoney(Math.max(0, remainingBeforePersonalPurchases - personalPaid));
+    const personalPaidByPerson = getGroceryPersonalGiroPaidByPerson(monthKey);
+    const weightedPosts = ensurePositiveAllocationWeights(posts.filter((post) => !isPostPaidForMonth(post, monthKey)).map((post) => ({
       id: post.id,
       weight: getIncomeWeightForPerson(post.personId, monthKey)
     })));
-    const allocations = splitExactAmount(calc.topUp, weightedPosts);
-    return { ...calc, allocations };
+    const initialAllocations = splitExactAmount(remainingBeforePersonalPurchases, weightedPosts);
+    const creditedAllocations = {};
+    weightedPosts.forEach((post) => {
+      const sourcePost = posts.find((entry) => entry.id === post.id);
+      const credit = sourcePost ? Number(personalPaidByPerson[sourcePost.personId] || 0) : 0;
+      creditedAllocations[post.id] = roundMoney(Math.max(0, Number(initialAllocations[post.id] || 0) - credit));
+    });
+    const creditedTotal = roundMoney(Object.values(creditedAllocations).reduce((sum, amount) => sum + Number(amount || 0), 0));
+    const allocations = creditedTotal > remainingTopUp + 0.005
+      ? splitExactAmount(remainingTopUp, weightedPosts
+        .filter((post) => Number(creditedAllocations[post.id] || 0) > 0)
+        .map((post) => ({ id: post.id, weight: Number(creditedAllocations[post.id] || 0) })))
+      : creditedAllocations;
+    return { ...calc, paid, personalPaid, personalPaidByPerson, remainingTopUp, allocations };
   }
 
   function getTankManualForecastValue(cfg, avgCashback = 0) {
@@ -9264,31 +9317,39 @@
 
   function syncTankgeldExpense(personKey, options = {}) {
     const monthKey = isMonthKey(options.monthKey) ? options.monthKey : currentMonth;
-    const calculated = getTankCalculatedBudget(personKey, monthKey);
+    let existing = getTankExpensePost(personKey);
+    let targetMonth = monthKey;
+    while (existing && isPostPaidForMonth(existing, targetMonth)) targetMonth = nextMonth(targetMonth);
+    const hasExplicitAmount = options.amount !== undefined && options.amount !== null;
+    const calculated = hasExplicitAmount
+      ? roundMoney(Number(options.amount || 0))
+      : getTankCalculatedBudget(personKey, targetMonth);
     const cfg = getTankCalcData(personKey);
-    const tankBudgetSource = calculateTankBudget(cfg, personKey, monthKey);
+    const tankBudgetSource = calculateTankBudget(cfg, personKey, targetMonth);
     const km = Number(cfg.kmPerMonth || 0);
     const consumption = Number(cfg.consumption || 0);
     const priceUsed = Number(tankBudgetSource.priceUsed || 0);
     const hasMonthlyAverage = tankBudgetSource.avgStats && tankBudgetSource.avgStats.count > 0;
-    if (!calculated || (!hasMonthlyAverage && (!km || !consumption || !priceUsed))) {
+    const hasDynamicTopUp = isBudgetTopUpActive('fuel', targetMonth);
+    if (!Number.isFinite(calculated) || calculated < 0
+      || (!hasExplicitAmount && !hasDynamicTopUp && !hasMonthlyAverage && (!km || !consumption || !priceUsed))) {
       if (!options.silent) alert('Bitte zuerst Kilometer, Verbrauch und Preis ausfüllen oder echte Tankdaten für mindestens einen Monat speichern.');
       return false;
     }
 
     const person = state.persons.find((p) => getTankCalcPersonKey(p.id || p.name) === personKey);
     const personId = person ? person.id : personKey;
-    let existing = getTankExpensePost(personKey);
     const label = getTankExpenseLabel(personKey);
 
     if (!existing) {
+      if (!(calculated > 0)) return false;
       existing = {
         id: 'tankgeld_' + personKey,
         personId: personId,
         name: label,
         amount: calculated,
         interval: 1,
-        startMonth: monthKey,
+        startMonth: targetMonth,
         paidMonths: [],
         oneTime: false,
         endMonth: '',
@@ -9308,10 +9369,10 @@
     existing.oneTime = false;
     if (!existing.startMonth || !isMonthKey(existing.startMonth)) existing.startMonth = monthKey;
 
-    const currentIsPaid = isPostPaidForMonth(existing, monthKey);
-    const targetMonth = currentIsPaid ? nextMonth(monthKey) : monthKey;
+    const previousAmount = Number(getEffectiveAmountForMonth(existing, targetMonth) || 0);
+    if (Math.abs(previousAmount - calculated) < 0.005) return false;
     setPostAmountForMonth(existing, targetMonth, calculated, 'future');
-    if (currentIsPaid) {
+    if (targetMonth !== monthKey) {
       addChangeLog('Tankgeld', `${existing.name}: aktueller Monat ist bezahlt, neuer Betrag ${euro(calculated)} gilt ab ${formatMonthLabel(targetMonth)}`, targetMonth);
     } else {
       addChangeLog('Tankgeld', `${existing.name}: automatisch auf ${euro(calculated)} aktualisiert`, monthKey);
@@ -9471,7 +9532,7 @@
       .filter(Boolean));
     const personalPaymentRows = openPayments.rows.filter((row) => {
       if (row.group === 'Gemeinsame Kosten') return false;
-      if (row.accountId) return personalGiroAccountIds.has(row.accountId);
+      if (row.accountId && ACCOUNTS_ENABLED) return personalGiroAccountIds.has(row.accountId);
       return ['benny', 'madeleine'].includes(normalizeAccountOwner(row.ownerLabel));
     });
     const personalPaymentsOpen = roundMoney(personalPaymentRows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
@@ -9668,9 +9729,10 @@
       row.appendChild(rowValue);
       return row;
     };
-    meta.appendChild(createMetaRow('Sicher frei', euro(details.free), details.free < 0 ? 'negative' : 'positive'));
+    meta.appendChild(createMetaRow('Plan · sicher frei', euro(details.free), details.free < 0 ? 'negative' : 'positive'));
     meta.appendChild(createMetaRow('Gemeinsam', euro(details.totalCommonRounded)));
-    meta.appendChild(createMetaRow('Persönlich', euro(details.totalPersonal)));
+    meta.appendChild(createMetaRow('Persönliche Ausgaben', euro(details.totalPersonalExpenses)));
+    if (details.reserveTotal > 0) meta.appendChild(createMetaRow('Rücklage', euro(details.reserveTotal)));
     const bufferDetails = getAccountBufferDetails();
     const bufferIsStale = bufferDetails.ready && bufferDetails.snapshot.monthKey !== actualMonthKey;
     const bufferRow = document.createElement('button');
@@ -9678,15 +9740,17 @@
     bufferRow.className = `global-month-meta-row global-month-meta-action${bufferDetails.ready
       ? (bufferDetails.calculation.buffer < 0 ? ' negative' : ' positive')
       : ' needs-update'}${bufferIsStale ? ' needs-update' : ''}`;
-    bufferRow.setAttribute('aria-label', 'Kontopuffer und Kontostände aktualisieren');
+    bufferRow.setAttribute('aria-label', bufferDetails.ready
+      ? `Giro-Kontopuffer ${euro(bufferDetails.calculation.buffer)}, Stand ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}. Kontostände aktualisieren.`
+      : 'Giro-Kontopuffer fehlt. Kontostände eintragen.');
     bufferRow.title = bufferDetails.ready
-      ? `Kontopuffer vom ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}${bufferIsStale ? ' · für den aktuellen Monat bitte aktualisieren' : ' · öffnen zum Aktualisieren'}`
-      : 'Kontostände eintragen, damit der Kontopuffer berechnet wird';
+      ? `Giro-Kontopuffer vom ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}${bufferIsStale ? ' · für den aktuellen Monat bitte aktualisieren' : ' · öffnen zum Aktualisieren'}`
+      : 'Giro-Kontostände eintragen, damit der Puffer berechnet wird';
     const bufferLabel = document.createElement('span');
     bufferLabel.className = 'global-month-meta-label';
     bufferLabel.textContent = bufferDetails.ready
-      ? `Kontopuffer · ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}`
-      : 'Kontopuffer';
+      ? `Giro-Puffer · ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)}`
+      : 'Giro-Puffer';
     const bufferValue = document.createElement('strong');
     bufferValue.className = 'global-month-meta-value';
     bufferValue.textContent = bufferDetails.ready
@@ -10230,7 +10294,7 @@
           debtId: debt.id || '',
           amountOpen: Number(debt.amountOpen || 0),
           title: `Ratenplan offen: ${debt.name}`,
-          detail: `Es ist noch ${euro(Number(debt.amountOpen || 0))} offen, aber keine Monatsrate hinterlegt.`
+          detail: `Es sind noch ${euro(Number(debt.amountOpen || 0))} offen. Trage die vereinbarte Monatsrate in der Schuld ein; bis dahin kann die Rate nicht in die Tilgungsplanung einfließen.`
         });
       }
       const annualRule = getDebtAnnualRateRule(debt);
@@ -10383,6 +10447,34 @@
           detail: `${dailySavingsPlan.rows.length} nicht-monatliche gemeinsame Kosten werden im Anspar-Zyklus bis zur nächsten Fälligkeit plausibel berücksichtigt.`
         });
       }
+    }
+
+    const bufferDetails = getAccountBufferDetails();
+    if (!bufferDetails.ready || !bufferDetails.snapshot || bufferDetails.snapshot.monthKey !== actualMonth) {
+      const snapshotLabel = bufferDetails.snapshot
+        ? `Letzter Stand ${formatAccountBufferSnapshotDate(bufferDetails.snapshot)} · ${bufferDetails.calculation ? euro(bufferDetails.calculation.buffer) : 'unvollständig'}.`
+        : 'Es gibt noch keinen gespeicherten Stand.';
+      items.push({
+        kind: 'warning',
+        area: 'Konten',
+        checkType: 'account-buffer-update',
+        title: bufferDetails.ready ? 'Giro-Kontopuffer abgleichen' : 'Giro-Kontostände fehlen',
+        detail: `${snapshotLabel} Trage Bennys und Madeleines Girostände ein. Der Puffer berücksichtigt nur diese beiden Girokonten.`
+      });
+    }
+
+    const grocerySourceToReview = getGroceryExpenses()
+      .filter((expense) => expense.sourceNeedsReview && expense.month >= GROCERY_ROLLING_START_MONTH);
+    if (grocerySourceToReview.length) {
+      const firstExpense = grocerySourceToReview[0];
+      items.push({
+        kind: 'warning',
+        area: 'Einkaufsgeld',
+        checkType: 'grocery-funding-source-review',
+        expenseId: firstExpense.id,
+        title: `${grocerySourceToReview.length} Einkaufsquelle(n) prüfen`,
+        detail: 'Ältere Einkäufe werden vorläufig dem Einkaufsgeldkonto zugeordnet. Prüfe, welche davon vom persönlichen Giro bezahlt wurden, damit Kontorest und Anteil nicht doppelt belastet werden.'
+      });
     }
 
     if (items.filter((item) => item.kind === 'warning' || item.kind === 'danger').length === 0) {
@@ -11069,7 +11161,7 @@
     if (item.checkType === 'debt-open-plan') {
       const debt = (state.debts || []).find((entry) => entry && entry.id === item.debtId);
       if (debt) {
-        addButton('Rate eintragen', 'primary', () => {
+        addButton('Monatsrate eintragen', 'primary', () => {
           beforeOpenEditor();
           showDebtRateEditor(debt);
         });
@@ -11077,6 +11169,23 @@
           beforeNavigate('debts');
           switchSection('debts');
         });
+      }
+    }
+
+    if (item.checkType === 'account-buffer-update') {
+      addButton('Girostände aktualisieren', 'primary', () => {
+        beforeOpenEditor();
+        showAccountBufferEditor();
+      }, 'Erfasst Bennys und Madeleines aktuellen Girostand und berechnet daraus den Kontopuffer.');
+    }
+
+    if (item.checkType === 'grocery-funding-source-review') {
+      const expense = getGroceryExpenses().find((entry) => entry.id === item.expenseId);
+      if (expense) {
+        addButton('Einkaufsquelle prüfen', 'primary', () => {
+          beforeOpenEditor();
+          showGroceryExpenseEditor(expense);
+        }, 'Markiert den Einkauf als vom Einkaufsgeldkonto oder vom persönlichen Giro bezahlt.');
       }
     }
 
@@ -11143,7 +11252,10 @@
       });
     }
 
-    const hasSpecificSectionButton = item.checkType === 'debt-open-plan' || item.checkType === 'tax-refund-suspicious';
+    const hasSpecificSectionButton = item.checkType === 'debt-open-plan'
+      || item.checkType === 'tax-refund-suspicious'
+      || item.checkType === 'account-buffer-update'
+      || item.checkType === 'grocery-funding-source-review';
     if (options.includeOpenSection && !hasSpecificSectionButton) {
       const section = getDataCheckItemSection(item);
       const label = section === 'datacheck' ? 'Datencheck öffnen' : 'Bereich öffnen';
@@ -11235,6 +11347,7 @@
     const title = document.createElement('h2');
     title.textContent = 'Datencheck';
     card.appendChild(title);
+    card.appendChild(createUiEl('p', 'small muted', 'Warnungen nennen den fehlenden Eintrag oder die Abweichung. Wo möglich, führt die Schaltfläche direkt zur passenden Eingabe.'));
 
     const warnings = items.filter((item) => item.kind === 'warning' || item.kind === 'danger').length;
     const success = items.filter((item) => item.kind === 'success').length;
@@ -11262,7 +11375,7 @@
     repairRow.className = 'row';
     const repairBtn = document.createElement('button');
     repairBtn.className = 'success';
-    repairBtn.textContent = 'Daten jetzt reparieren';
+    repairBtn.textContent = 'Verknüpfte Raten synchronisieren';
     repairBtn.addEventListener('click', () => {
       const changes = syncAllLinkedDebtRatesFromPosts(currentMonth, 36, { silent: false });
       normalizeAllPersonConfigs();
@@ -11274,7 +11387,7 @@
     });
     const repairHint = document.createElement('p');
     repairHint.className = 'small muted';
-    repairHint.textContent = 'Synchronisiert verknüpfte Schuldenraten für die nächsten 36 Monate. Monatliche Ist-Auszahlungen pflegst du bewusst im Bereich Einkommen.';
+    repairHint.textContent = 'Gleicht nur verknüpfte Schuldenraten für die nächsten 36 Monate mit ihren Kostenposten ab. Monatliche Ist-Auszahlungen bleiben im Bereich Einkommen.';
     const auditBtn = document.createElement('button');
     auditBtn.className = 'secondary';
     auditBtn.type = 'button';
@@ -11296,7 +11409,7 @@
     const appendItemsTable = (rows, parent = card) => {
       const table = document.createElement('table');
       table.className = 'list-table';
-      table.innerHTML = '<thead><tr><th>Status</th><th>Bereich</th><th>Prüfung</th><th>Details</th></tr></thead>';
+      table.innerHTML = '<thead><tr><th>Status</th><th>Bereich</th><th>Prüfpunkt</th><th>Erklärung und nächste Aktion</th></tr></thead>';
       const tbody = document.createElement('tbody');
       rows.forEach((item) => {
         const tr = document.createElement('tr');
@@ -11369,7 +11482,8 @@
       person,
       income: getPersonNet(person, monthKey),
       commonShare: 0,
-      personalDue: 0
+      personalDue: 0,
+      reserveDue: 0
     }));
     let totalCommonRaw = 0;
     (state.commonCosts || []).forEach((cost) => {
@@ -11389,6 +11503,17 @@
         if (target) target.personalDue += getEffectiveAmountForMonth(cost, monthKey);
       }
     });
+    const reservePlan = getReserveMonthlyPlan(monthKey);
+    if (reservePlan.bennyAmount > 0) {
+      const target = personsData.find((pd) => pd.person.id === (reservePlan.benny && reservePlan.benny.id))
+        || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('benny'));
+      if (target) target.reserveDue += reservePlan.bennyAmount;
+    }
+    if (reservePlan.madeleineAmount > 0) {
+      const target = personsData.find((pd) => pd.person.id === (reservePlan.madeleine && reservePlan.madeleine.id))
+        || personsData.find((pd) => normalizeTextKey(pd.person.name).includes('madeleine'));
+      if (target) target.reserveDue += reservePlan.madeleineAmount;
+    }
     return personsData;
   }
 
@@ -11397,7 +11522,8 @@
     const totalIncome = (personsData || []).reduce((sum, pd) => sum + Number(pd.income || 0), 0);
     const totalCommon = (personsData || []).reduce((sum, pd) => sum + Number(pd.commonShare || 0), 0);
     const totalPersonal = (personsData || []).reduce((sum, pd) => sum + Number(pd.personalDue || 0), 0);
-    const totalAvailable = roundMoney((personsData || []).reduce((sum, pd) => sum + (Number(pd.income || 0) - Number(pd.commonShare || 0) - Number(pd.personalDue || 0)), 0) + Number(options.additionalFunds || 0));
+    const totalReserve = (personsData || []).reduce((sum, pd) => sum + Number(pd.reserveDue || 0), 0);
+    const totalAvailable = roundMoney((personsData || []).reduce((sum, pd) => sum + (Number(pd.income || 0) - Number(pd.commonShare || 0) - Number(pd.personalDue || 0) - Number(pd.reserveDue || 0)), 0) + Number(options.additionalFunds || 0));
     const percentOf = (value, base) => !base ? '0,0 %' : `${((Number(value || 0) / Number(base || 1)) * 100).toFixed(1).replace('.', ',')} %`;
     const div = (cls, text) => {
       const el = document.createElement('div');
@@ -11435,6 +11561,7 @@
       ...(Number(options.additionalFunds || 0) > 0 ? [['Zusätzliche Geldeingänge', euro(options.additionalFunds)]] : []),
       ['Gemeinsame Anteile', euro(totalCommon)],
       ['Persönliche Ausgaben', euro(totalPersonal)],
+      ...(totalReserve > 0 ? [['Rücklage', euro(totalReserve)]] : []),
       ...(options.debtBudget ? [
         ['Schuldenbudget insgesamt', euro(options.debtBudget.monthlyTarget || 0)],
         ['Davon Raten bereits eingeplant', euro(options.debtBudget.linkedDebtCosts || 0)],
@@ -11451,7 +11578,9 @@
 
     const peopleGrid = div('person-modern-grid income-breakdown-people');
     (personsData || []).forEach((pd) => {
-      const available = Number(pd.income || 0) - Number(pd.commonShare || 0) - Number(pd.personalDue || 0);
+      const personalDue = Number(pd.personalDue || 0);
+      const reserveDue = Number(pd.reserveDue || 0);
+      const available = Number(pd.income || 0) - Number(pd.commonShare || 0) - personalDue - reserveDue;
       const personCard = div('person-modern-card');
       const top = div('person-modern-top');
       const left = div('person-modern-title');
@@ -11474,7 +11603,8 @@
       [
         ['▣', 'Netto', euro(pd.income), ''],
         ['♟', 'Anteil gemeinsame Kosten', euro(pd.commonShare), percentOf(pd.commonShare, pd.income)],
-        ['◷', 'Persönliche Ausgaben', euro(pd.personalDue), percentOf(pd.personalDue, pd.income)]
+        ['◷', 'Persönliche Ausgaben', euro(personalDue), percentOf(personalDue, pd.income)],
+        ...(reserveDue > 0 ? [['+', 'Rücklage', euro(reserveDue), percentOf(reserveDue, pd.income)]] : [])
       ].forEach(([icon, label, value, detail]) => {
         const row = div('person-modern-row');
         row.appendChild(makeIcon(icon, 'tiny'));
@@ -11505,7 +11635,7 @@
     const personsData = details.personsData;
     const totalIncome = details.totalIncome;
     const totalCommonRounded = details.totalCommonRounded;
-    const totalPersonal = details.totalPersonal;
+    const totalPersonal = details.totalPersonalExpenses;
     const totalAvailBeforeBuffer = details.freeBeforeMisc;
     const miscPaid = details.miscPaid;
     const miscOpen = details.miscOpen;
@@ -11620,7 +11750,7 @@
       : '';
     const freeHint = [baseFreeHint, businessHint, debtBudgetHint].filter(Boolean).join(' · ');
     kpiGrid.appendChild(createKpi({
-      label: 'Insgesamt verfügbar',
+      label: 'Planrest · sicher frei',
       value: euro(totalAvail),
       hint: freeHint,
       icon: totalAvail >= 0 ? '▣' : '!',
@@ -11650,6 +11780,13 @@
       hint: `${percent(totalPersonal, totalIncome)} des Nettoeinkommens`,
       icon: 'O',
       accent: 'violet'
+    }));
+    if (details.reserveTotal > 0) kpiGrid.appendChild(createKpi({
+      label: 'TR-Rücklage',
+      value: euro(details.reserveTotal),
+      hint: 'separat von persönlichen Ausgaben geplant',
+      icon: '+',
+      accent: 'blue'
     }));
     page.appendChild(kpiGrid);
 
@@ -11826,9 +11963,9 @@
       overviewFreeHints.push(`Selbstständigkeit ${businessAdjustment > 0 ? '+' : businessAdjustment < 0 ? '−' : ''}${euro(Math.abs(businessAdjustment))} enthalten`);
     }
     addKpi({
-      label: 'Insgesamt verfügbar',
+      label: 'Planrest · sicher frei',
       value: euro(details.free),
-      hint: overviewFreeHints.join(' · '),
+      hint: `${overviewFreeHints.join(' · ')} · Monatsplanung, unabhängig vom Giro-Kontostand`,
       icon: details.free >= 0 ? '€' : '!',
       kind: details.free >= 0 ? 'mint' : 'danger'
     });
@@ -11928,6 +12065,7 @@
     }
     page.appendChild(focusCard);
     page.appendChild(kpiGrid);
+    appendSafe(page, () => renderAccountBufferOverviewCard(), 'Giro-Kontopuffer');
     appendSafe(page, () => renderTrackedBudgetBalances(currentMonth), 'Restbeträge Tank- und Einkaufsgeld');
     appendSafe(page, () => renderMonthMoneyMap(currentMonth), 'Monatszahlen');
 
@@ -11976,6 +12114,45 @@
     overviewSection.appendChild(page);
   }
 
+  function renderAccountBufferOverviewCard() {
+    const details = getAccountBufferDetails();
+    const card = createUiEl('div', 'card compact-card overview-account-buffer-card');
+    const head = createUiEl('div', 'compact-section-head');
+    head.appendChild(createUiEl('h3', '', 'Giro-Kontopuffer'));
+    const snapshotLabel = details.snapshot
+      ? `Letzter Stand: ${formatAccountBufferSnapshotDate(details.snapshot)}`
+      : 'Noch keine Kontostände erfasst';
+    head.appendChild(createUiEl('span', `pill ${details.ready ? 'success' : 'warning'}`, snapshotLabel));
+    card.appendChild(head);
+
+    if (details.ready) {
+      const calculation = details.calculation;
+      card.appendChild(createUiEl('p', 'small muted', 'Tatsächliche Summe der beiden persönlichen Girokonten abzüglich offener gemeinsamer Monatsanteile und offener persönlicher Abbuchungen. Gemeinschafts-, Einkaufs-/Tankgeld- und Tagesgeldkonten sind nicht enthalten.'));
+      card.appendChild(createSummaryMetrics([
+        { label: 'Girokonten zusammen', value: euro(calculation.balanceTotal) },
+        { label: 'Offene gemeinsame Anteile', value: euro(calculation.sharedContributionsOpen) },
+        { label: 'Offene persönliche Zahlungen', value: euro(calculation.personalPaymentsOpen) },
+        { label: 'Kontopuffer', value: euro(calculation.buffer), kind: calculation.buffer < 0 ? 'danger' : 'success' }
+      ]));
+      if (details.snapshot.monthKey !== actualMonthKey) {
+        card.appendChild(createUiEl('div', 'notice warning account-buffer-stale-notice', `Der Stand ist für ${formatMonthLabel(details.snapshot.monthKey)} gespeichert. Für den aktuellen Monat bitte mit den beiden Girokontoständen abgleichen.`));
+      }
+    } else {
+      card.appendChild(createUiEl('p', 'small muted', 'Trage die aktuellen Stände von Bennys und Madeleines Girokonto ein. Der berechnete Puffer bleibt getrennt vom geplanten Monatsrest „Sicher frei“.'));
+      card.appendChild(createSummaryMetrics([
+        { label: 'Kontopuffer', value: 'Kontostände fehlen', kind: 'warning' },
+        { label: 'Noch einzutragen', value: `${details.missingCount} Girostand/-stände`, kind: 'warning' }
+      ]));
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = details.ready ? 'secondary compact' : 'primary compact';
+    button.textContent = details.ready ? 'Girostände aktualisieren' : 'Girostände eintragen';
+    button.addEventListener('click', showAccountBufferEditor);
+    card.appendChild(button);
+    return card;
+  }
+
   function renderTrackedBudgetBalances(monthKey) {
     const card = createUiEl('div', 'card overview-budget-balance-card');
     card.appendChild(createUiEl('h3', '', 'Tank- und Einkaufsgeld'));
@@ -11990,7 +12167,16 @@
     }, 0));
     const groceryExpenses = getGroceryExpenses().filter((expense) => expense.month === monthKey);
     const grocerySpent = roundMoney(groceryExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
-    const groceryAvailable = roundMoney(groceryPaid - grocerySpent);
+    const groceryPoolSpent = roundMoney(groceryExpenses
+      .filter((expense) => expense.fundingSource !== 'personal_giro')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const groceryPersonalPaid = roundMoney(groceryExpenses
+      .filter((expense) => expense.fundingSource === 'personal_giro')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const groceryOpeningBalance = monthKey >= GROCERY_ROLLING_START_MONTH
+      ? getGroceryRollingBalanceBefore(monthKey)
+      : 0;
+    const groceryAvailable = roundMoney(groceryOpeningBalance + groceryPaid - groceryPoolSpent);
     const fuelAvailable = roundMoney(fuel.shortage > 0 ? -fuel.shortage : fuel.currentBalance);
     const totalAvailable = roundMoney(fuelAvailable + groceryAvailable);
 
@@ -12014,11 +12200,15 @@
         hint: groceryPlan.active ? `${euro(groceryPlan.topUp)} geplant` : 'Monatsziel noch nicht aktiv',
         kind: groceryPaid > 0 ? 'success' : 'warning'
       },
-      { label: 'Eingekauft', value: euro(grocerySpent), hint: `${groceryExpenses.length} Einkäufe erfasst` },
+      ...(monthKey >= GROCERY_ROLLING_START_MONTH
+        ? [{ label: 'Rest Einkaufsgeld Vormonat', value: euro(groceryOpeningBalance), hint: 'centgenau übernommen' }]
+        : []),
+      { label: 'Einkäufe gesamt', value: euro(grocerySpent), hint: `${euro(groceryPoolSpent)} vom Topf · ${euro(groceryPersonalPaid)} vom Giro` },
+      { label: 'Giro-Einkäufe angerechnet', value: euro(groceryPersonalPaid), hint: 'beim zahlenden Anteil' },
       {
         label: groceryAvailable < 0 ? 'Einkaufsgeld fehlt' : 'Einkaufsgeld verfügbar',
         value: euro(Math.abs(groceryAvailable)),
-        hint: groceryAvailable < 0 ? 'Ausgaben übersteigen die Einzahlung' : 'vom eingezahlten Betrag',
+        hint: groceryAvailable < 0 ? 'Ausgaben übersteigen Übertrag und Einzahlungen' : 'Übertrag + Einzahlungen − Einkäufe',
         kind: groceryAvailable < 0 ? 'danger' : 'success'
       },
       {
@@ -12058,6 +12248,11 @@
       if (isDue(post, monthKey) && isPostPaidForMonth(post, monthKey)) return sum + Number(getEffectiveAmountForMonth(post, monthKey) || 0);
       return sum;
     }, 0);
+    const reservePlan = getReserveMonthlyPlan(monthKey);
+    const reservePaid = state.reserveAccount.transactions
+      .filter((entry) => entry && entry.source === 'monthly-contribution' && entry.month === monthKey)
+      .reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
+    const reservePlanned = Number(reservePlan.total || 0);
     const debt = getDebtPlanForMonth(monthKey);
     const misc = {
       planned: getBufferExpensePlannedSumForMonth(monthKey),
@@ -12067,6 +12262,7 @@
     const rows = [
       { label: 'Gemeinsame Abbuchungen', planned: common.dueTotal, paid: common.paidTotal, open: common.openTotal },
       { label: 'Persönliche Ausgaben', planned: personal, paid: personalPaid, open: Math.max(0, personal - personalPaid) },
+      ...(reservePlanned > 0 || reservePaid > 0 ? [{ label: 'Rücklage', planned: reservePlanned, paid: reservePaid, open: Math.max(0, reservePlanned - reservePaid) }] : []),
       { label: 'Schuldenraten', planned: debt.planned, paid: debt.paid, open: debt.open },
       { label: 'Sonstige Ausgaben', ...misc }
     ];
@@ -12566,14 +12762,14 @@
 
     const table = document.createElement('table');
     table.className = 'list-table';
-    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben inkl. TR-Rücklage</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>TR-Rücklage</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
     const tbody = document.createElement('tbody');
     months.forEach(({ key, label }) => {
       const rawDetails = hasScenario ? computeMonthDetailsWithScenario(key) : computeMonthDetails(key);
       const details = applyDebtProjectionToForecastDetails(rawDetails, key, projectionMap);
       const free = details.free;
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonal)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
+      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonalExpenses || 0)}</td><td>${euro(details.reserveTotal || 0)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -12633,7 +12829,7 @@
       };
     }) : [];
     return {
-      schema: 'monthCloseV274',
+      schema: 'monthCloseV275',
       closedAt: new Date().toISOString(),
       totalIncome: Number(details.totalIncome || 0),
       carryoverIn: Number(details.carryoverIn || 0),
@@ -12646,6 +12842,8 @@
       businessBudgetAdjustment: Number(details.businessBudgetAdjustment || 0),
       totalCommonRounded: Number(details.totalCommonRounded || 0),
       totalPersonal: Number(details.totalPersonal || 0),
+      totalPersonalExpenses: Number(details.totalPersonalExpenses || 0),
+      reserveTotal: Number(details.reserveTotal || 0),
       linkedDebtCosts: Number(details.linkedDebtCosts || 0),
       debtPlanned: Number(details.debtPlanned || debtPlan.planned || 0),
       debtBase: Number(details.debtBase || 0),
@@ -12675,12 +12873,20 @@
       ['Privates Netto', liveDetails.totalIncome, closedSnapshot.totalIncome],
       ['Übertrag aus Vormonat', liveDetails.carryoverIn || 0, closedSnapshot.carryoverIn || 0],
       ['Gemeinsame Kosten', liveDetails.totalCommonRounded, closedSnapshot.totalCommonRounded],
-      ['Persönliche Ausgaben', liveDetails.totalPersonal, closedSnapshot.totalPersonal],
       ['Schulden geplant', liveDetails.debtPlanned || 0, closedSnapshot.debtPlanned || 0],
       ['Sonstige bezahlt', liveDetails.miscPaid, closedSnapshot.miscPaid],
       ['Sonstige offen geplant', liveDetails.miscOpen || 0, closedSnapshot.miscOpen || 0],
       ['Insgesamt verfügbar', liveDetails.free, closedSnapshot.free]
     ];
+    const hasPersonalSplitSnapshot = Number.isFinite(Number(closedSnapshot.totalPersonalExpenses))
+      && Number.isFinite(Number(closedSnapshot.reserveTotal));
+    if (hasPersonalSplitSnapshot) {
+      checks.splice(3, 0,
+        ['Persönliche Ausgaben', liveDetails.totalPersonalExpenses || 0, closedSnapshot.totalPersonalExpenses],
+        ['Rücklage', liveDetails.reserveTotal || 0, closedSnapshot.reserveTotal]);
+    } else {
+      checks.splice(3, 0, ['Persönliche Ausgaben inkl. Rücklage', liveDetails.totalPersonal, closedSnapshot.totalPersonal]);
+    }
     if (Math.abs(Number(liveDetails.businessBudgetAdjustment || 0)) > 0.009
       || Math.abs(Number(closedSnapshot.businessBudgetAdjustment || 0)) > 0.009) {
       checks.splice(2, 0, ['Selbstständigkeit im Gesamtbetrag', liveDetails.businessBudgetAdjustment || 0, closedSnapshot.businessBudgetAdjustment || 0]);
@@ -12734,6 +12940,9 @@
     const closed = isMonthClosed(currentMonth);
     const closedSnapshot = closed && state.monthlyClosings ? state.monthlyClosings[currentMonth] : null;
     const details = closedSnapshot ? { ...liveDetails, ...closedSnapshot } : liveDetails;
+    const hasPersonalSplitSnapshot = !closedSnapshot
+      || (Number.isFinite(Number(closedSnapshot.totalPersonalExpenses))
+        && Number.isFinite(Number(closedSnapshot.reserveTotal)));
     const carryoverActive = currentMonth >= CARRYOVER_START_MONTH;
     const carryoverTargetMonth = nextMonth(currentMonth);
     const automaticCarryoverOut = carryoverActive ? roundMoney(Math.max(0, Number(liveDetails.free || 0))) : 0;
@@ -12786,7 +12995,13 @@
       receipt.appendChild(createReceiptRow('Selbstständigkeit im Gesamtbetrag', `${businessAdjustment > 0 ? '+' : businessAdjustment < 0 ? '−' : ''} ${euro(Math.abs(businessAdjustment))}`, businessAdjustment >= 0 ? 'success' : 'warning'));
     }
     receipt.appendChild(createReceiptRow('Gemeinsame Kosten', `− ${euro(details.totalCommonRounded)}`));
-    receipt.appendChild(createReceiptRow('Persönliche Ausgaben', `− ${euro(details.totalPersonal)}`));
+    receipt.appendChild(createReceiptRow(
+      hasPersonalSplitSnapshot ? 'Persönliche Ausgaben' : 'Persönliche Ausgaben inkl. Rücklage',
+      `− ${euro(hasPersonalSplitSnapshot ? details.totalPersonalExpenses : details.totalPersonal)}`
+    ));
+    if (hasPersonalSplitSnapshot && Number(details.reserveTotal || 0) > 0) {
+      receipt.appendChild(createReceiptRow('TR-Rücklage', `− ${euro(details.reserveTotal)}`));
+    }
     receipt.appendChild(createReceiptRow('Schulden-Pool insgesamt', euro(details.debtPlanned || 0)));
     receipt.appendChild(createReceiptRow('Davon bereits in den Kosten', euro(details.linkedDebtCosts || 0)));
     receipt.appendChild(createReceiptRow('Zusätzlich zum Kostenplan gebunden', `− ${euro(details.debtBudgetAdditionalReservation || 0)}`));
@@ -15132,13 +15347,13 @@ function showPersonalEditor(personId, editPost) {
     if (!allocation.active) return false;
     const hasManualTarget = getGroceryTargetOverride(monthKey) != null;
     let changed = false;
-    getFoodMoneyPosts().forEach((post) => {
+    getFoodMoneyPosts().filter((post) => isPostActiveInMonth(post, monthKey)).forEach((post) => {
+      if (isPostPaidForMonth(post, monthKey)) return;
       ensurePostConfig(post);
       const amount = Number(allocation.allocations && allocation.allocations[post.id] || 0);
-      if (hasManualTarget && isPostPaidForMonth(post, monthKey)) return;
-      const targetMonth = isPostPaidForMonth(post, monthKey) ? nextMonth(monthKey) : monthKey;
-      setPostAmountForMonth(post, targetMonth, amount, hasManualTarget ? 'once' : 'future');
-      changed = true;
+      const currentAmount = Number(getEffectiveAmountForMonth(post, monthKey) || 0);
+      if (Math.abs(currentAmount - amount) < 0.005) return;
+      changed = setPostAmountForMonth(post, monthKey, amount, hasManualTarget ? 'once' : 'future') || changed;
     });
     if (changed && !options.silent) addChangeLog('Einkaufsgeld', `Aufstockung ${formatMonthLabel(monthKey)} nach Einkommen nach Lohnabzug auf ${euro(allocation.topUp)} verteilt.`, monthKey);
     return changed;
@@ -15149,17 +15364,10 @@ function showPersonalEditor(personId, editPost) {
     if (!allocation.active) return false;
     let changed = false;
     ['benny','madeleine'].forEach((personKey) => {
-      const amount = Number(allocation.allocations && allocation.allocations[personKey] || 0);
       const post = getTankExpensePost(personKey);
-      if (post) {
-        ensurePostConfig(post);
-        const targetMonth = isPostPaidForMonth(post, monthKey) ? nextMonth(monthKey) : monthKey;
-        setPostAmountForMonth(post, targetMonth, amount, 'future');
-        changed = true;
-      } else {
-        syncTankgeldExpense(personKey, { silent: true });
-        changed = true;
-      }
+      if (post && isPostPaidForMonth(post, monthKey)) return;
+      const amount = Number(allocation.allocations && allocation.allocations[personKey] || 0);
+      changed = syncTankgeldExpense(personKey, { silent: true, monthKey, amount }) || changed;
     });
     if (changed && !options.silent) addChangeLog('Tankgeld', `Aufstockung ${formatMonthLabel(monthKey)} nach Einkommen nach Lohnabzug auf ${euro(allocation.topUp)} verteilt.`, monthKey);
     return changed;
@@ -15187,6 +15395,9 @@ function showPersonalEditor(personId, editPost) {
       name: '',
       amount: 0,
       note: '',
+      fundingSource: 'pool',
+      fundedByPersonId: '',
+      sourceNeedsReview: false,
     };
     const content = document.createElement('div');
     content.className = 'modal-form';
@@ -15205,10 +15416,26 @@ function showPersonalEditor(personId, editPost) {
     amountInput.inputMode = 'decimal';
     amountInput.value = item.amount ? formatNumberInput(item.amount) : '';
     amountInput.placeholder = 'z. B. 68,42';
+    const fundingSourceSelect = document.createElement('select');
+    fundingSourceSelect.innerHTML = '<option value="pool">Einkaufsgeldkonto</option><option value="personal_giro">Persönliches Girokonto</option>';
+    fundingSourceSelect.value = item.fundingSource === 'personal_giro' ? 'personal_giro' : 'pool';
+    const fundedBySelect = document.createElement('select');
+    fundedBySelect.appendChild(new Option('Person auswählen', ''));
+    (state.persons || []).forEach((person) => {
+      if (person && person.id) fundedBySelect.appendChild(new Option(person.name || 'Person', person.id));
+    });
+    fundedBySelect.value = item.fundedByPersonId || '';
+    const fundedByField = createLabelInput('Wer hat bezahlt?', fundedBySelect);
+    fundedByField.hidden = fundingSourceSelect.value !== 'personal_giro';
+    fundingSourceSelect.addEventListener('change', () => {
+      fundedByField.hidden = fundingSourceSelect.value !== 'personal_giro';
+    });
     row.appendChild(createLabelInput('Datum', dateInput));
     row.appendChild(createLabelInput('Einkauf', nameInput));
     row.appendChild(createLabelInput('Betrag', amountInput));
     content.appendChild(row);
+    content.appendChild(createLabelInput('Zahlungsquelle', fundingSourceSelect));
+    content.appendChild(fundedByField);
 
     const noteInput = document.createElement('input');
     noteInput.type = 'text';
@@ -15218,7 +15445,7 @@ function showPersonalEditor(personId, editPost) {
 
     const hint = document.createElement('p');
     hint.className = 'small muted';
-    hint.textContent = 'Der Einkauf wird für die Monatsauswertung gespeichert. Er erzeugt keine zusätzliche Kontobuchung.';
+    hint.textContent = 'Einkäufe vom Giro werden dem zahlenden Anteil gutgeschrieben und nicht vom Stand des Einkaufsgeldkontos abgezogen. Einkäufe vom Einkaufsgeldkonto mindern den dort verfügbaren Betrag.';
     content.appendChild(hint);
 
     showModal(isNew ? 'Einkauf erfassen' : 'Einkauf bearbeiten', content, [
@@ -15230,10 +15457,13 @@ function showPersonalEditor(personId, editPost) {
           const amount = parseMoneyInput(amountInput.value);
           if (!dateInput.value) return alert('Bitte ein Datum eintragen.');
           if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
+          if (fundingSourceSelect.value === 'personal_giro' && !fundedBySelect.value) return alert('Bitte auswählen, wer den Einkauf vom Girokonto bezahlt hat.');
           const normalizedName = normalizeTextKey(nameInput.value.trim() || 'Einkauf');
           const duplicate = getGroceryExpenses().find((entry) => entry.id !== item.id
             && entry.date === dateInput.value
             && normalizeTextKey(entry.name) === normalizedName
+            && entry.fundingSource === fundingSourceSelect.value
+            && (fundingSourceSelect.value !== 'personal_giro' || entry.fundedByPersonId === fundedBySelect.value)
             && Math.abs(Number(entry.amount || 0) - amount) < 0.005);
           if (duplicate && !confirm(`Möglicher Doppeleintrag: „${duplicate.name}“ über ${euro(duplicate.amount)} vom ${formatSelfEmploymentDate(duplicate.date)} ist bereits erfasst. Trotzdem hinzufügen?`)) return;
           const saved = upsertGroceryExpense({
@@ -15242,10 +15472,18 @@ function showPersonalEditor(personId, editPost) {
             date: dateInput.value,
             name: nameInput.value.trim() || 'Einkauf',
             amount,
-            note: noteInput.value.trim()
+            note: noteInput.value.trim(),
+            fundingSource: fundingSourceSelect.value,
+            fundedByPersonId: fundingSourceSelect.value === 'personal_giro' ? fundedBySelect.value : '',
+            sourceNeedsReview: false
           });
           if (!saved) return alert('Der Einkauf konnte nicht gespeichert werden.');
-          addChangeLog('Einkaufsgeld', `${isNew ? 'Einkauf erfasst' : 'Einkauf geändert'}: ${saved.name} · ${euro(saved.amount)}.`, saved.month);
+          addChangeLog('Einkaufsgeld', `${isNew ? 'Einkauf erfasst' : 'Einkauf geändert'}: ${saved.name} · ${euro(saved.amount)} · ${saved.fundingSource === 'personal_giro' ? 'vom persönlichen Giro' : 'vom Einkaufsgeldkonto'}.`, saved.month);
+          if (!isNew && item.month && item.month !== saved.month) {
+            syncGroceryTopUpExpense(item.month, { silent: true });
+            syncFutureGroceryTopUps(item.month);
+          }
+          syncGroceryTopUpExpense(saved.month, { silent: true });
           syncFutureGroceryTopUps(saved.month);
           saveState();
           close();
@@ -15266,40 +15504,58 @@ function showPersonalEditor(personId, editPost) {
       return sum + Number(getEffectiveAmountForMonth(post, currentMonth) || 0);
     }, 0));
     const plannedTotal = roundMoney(Number(calc.topUp || 0));
-    const stillToPay = roundMoney(Math.max(0, plannedTotal - paidTotal));
+    const personalGiroPaid = Number(calc.personalPaid || 0);
+    const stillToPay = roundMoney(Number(calc.remainingTopUp || 0));
     const currentExpenses = getGroceryExpenses().filter((expense) => expense.month === currentMonth);
     const spentTotal = roundMoney(currentExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const poolSpentTotal = roundMoney(currentExpenses
+      .filter((expense) => expense.fundingSource !== 'personal_giro')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
     const rollingBalanceEnabled = currentMonth >= GROCERY_ROLLING_START_MONTH;
     const openingBalance = rollingBalanceEnabled ? getGroceryRollingBalanceBefore(currentMonth) : 0;
-    const availableTotal = roundMoney(openingBalance + paidTotal - spentTotal);
+    const availableTotal = roundMoney(openingBalance + paidTotal - poolSpentTotal);
+    const groceryAverage = getGroceryAverageStats(currentMonth, 12);
     const basisText = manualTarget != null
       ? `Manuell für ${formatMonthLabel(currentMonth)}`
       : calc.source;
     const forecastCard = document.createElement('div');
     forecastCard.className = 'card tank-forecast-card';
     forecastCard.appendChild(createUiEl('h3', '', '1. Monatsprognose'));
-    forecastCard.appendChild(createUiEl('p', 'small muted', 'Ab November fließt der laufende 12-Monats-Schnitt aus echten Einkäufen und Prognosemonaten in das Ziel ein. Nur das Monatsziel wird auf volle 10 € aufgerundet; Überträge werden centgenau verrechnet.'));
+    forecastCard.appendChild(createUiEl('p', 'small muted', 'Ab November wird das Ziel aus dem rollenden 12-Monats-Schnitt berechnet. Echte Monate und ergänzte Prognosemonate sind getrennt ausgewiesen; nur das Monatsziel wird auf volle 10 € aufgerundet, Überträge werden centgenau verrechnet.'));
     forecastCard.appendChild(createSummaryMetrics([
-      { label: 'Monatsziel', value: euro(calc.target), kind: calc.target > 0 ? 'success' : 'warning', hint: manualTarget != null ? 'manuell festgelegt' : calc.source },
-      { label: 'Einzahlung geplant', value: calc.active ? euro(calc.topUp) : (currentMonth === config.targetStartMonth ? euro(calc.target) : 'Noch nicht aktiv'), kind: calc.active || currentMonth === config.targetStartMonth ? 'success' : 'warning' },
+      { label: '12-Monats-Durchschnitt', value: euro(groceryAverage.average), hint: `${euro(groceryAverage.total)} echt · ${euro(groceryAverage.baseline * groceryAverage.projectedCount)} Prognose` },
+      { label: 'Monatsziel', value: euro(calc.target), kind: calc.target > 0 ? 'success' : 'warning', hint: manualTarget != null ? 'manuell festgelegt' : `${groceryAverage.realCount} echt + ${groceryAverage.projectedCount} Prognose · auf 10 € gerundet` },
+      { label: 'Monatsbedarf', value: calc.active ? euro(calc.topUp) : (currentMonth === config.targetStartMonth ? euro(calc.target) : 'Noch nicht aktiv'), kind: calc.active || currentMonth === config.targetStartMonth ? 'success' : 'warning' },
       { label: 'Berechnungsbasis', value: basisText }
     ]));
     const groceryAllocationLabels = activePosts.map((post) => {
-        const person = (state.persons || []).find((entry) => entry.id === post.personId);
-        return `${person ? person.name : 'Unbekannt'} ${euro(Number(calc.allocations && calc.allocations[post.id] || 0))}`;
-      });
+      const person = (state.persons || []).find((entry) => entry.id === post.personId);
+      const paid = isPostPaidForMonth(post, currentMonth);
+      const amount = paid
+        ? Number(getEffectiveAmountForMonth(post, currentMonth) || 0)
+        : Number(calc.allocations && calc.allocations[post.id] || 0);
+      return `${person ? person.name : 'Unbekannt'} ${euro(amount)}${paid ? ' bezahlt' : ' offen'}`;
+    });
     if (groceryAllocationLabels.length) {
       forecastCard.appendChild(createUiEl('p', 'small muted', `Anteile vom jeweiligen Lohnkonto: ${groceryAllocationLabels.join(' · ')}`));
+    }
+    if (personalGiroPaid > 0) {
+      const payerDetails = Object.entries(calc.personalPaidByPerson || {}).map(([personId, amount]) => {
+        const person = (state.persons || []).find((entry) => entry.id === personId);
+        return `${person ? person.name : 'Unbekannt'} ${euro(amount)}`;
+      });
+      forecastCard.appendChild(createUiEl('p', 'small muted', `Giro-Einkäufe als Beitrag angerechnet: ${payerDetails.join(' · ')}.`));
     }
     parent.appendChild(forecastCard);
 
     const paidCard = document.createElement('div');
     paidCard.className = 'card';
     paidCard.appendChild(createUiEl('h3', '', '2. Bisher bezahlt'));
-    paidCard.appendChild(createUiEl('p', 'small muted', 'Hier zählt nur, was bei den persönlichen Einkaufsgeld-Anteilen als bezahlt markiert ist.'));
+    paidCard.appendChild(createUiEl('p', 'small muted', 'Giro-Einkäufe werden ihrem Zahler gutgeschrieben. Nur der verbleibende Bedarf muss noch aufs Einkaufsgeldkonto überwiesen werden.'));
     const paymentMetrics = createSummaryMetrics([
-      { label: 'Bereits eingezahlt', value: calc.active ? euro(paidTotal) : 'Noch nicht aktiv', kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Noch einzuzahlen', value: calc.active ? euro(stillToPay) : '—', kind: stillToPay > 0 ? 'warning' : 'success' }
+      { label: 'Aufs Einkaufskonto eingezahlt', value: calc.active ? euro(paidTotal) : 'Noch nicht aktiv', kind: paidTotal > 0 ? 'success' : 'warning' },
+      { label: 'Giro-Einkäufe angerechnet', value: calc.active ? euro(personalGiroPaid) : '—', kind: personalGiroPaid > 0 ? 'success' : '' },
+      { label: 'Noch zu überweisen', value: calc.active ? euro(stillToPay) : '—', kind: stillToPay > 0 ? 'warning' : 'success' }
     ]);
     paymentMetrics.classList.add('tank-balance-metrics');
     paidCard.appendChild(paymentMetrics);
@@ -15328,18 +15584,20 @@ function showPersonalEditor(personId, editPost) {
     expenseHeader.appendChild(addExpenseBtn);
     remainingCard.appendChild(expenseHeader);
     remainingCard.appendChild(createUiEl('p', 'small muted', rollingBalanceEnabled
-      ? 'Der Rest wird ab Oktober centgenau in den Folgemonat übernommen: Vormonatsrest + tatsächlich eingezahlt − Einkäufe = verfügbar. Das Monatsziel wird auf volle 10 € aufgerundet; der Übertrag verändert den Beitrag centgenau.'
-      : 'Erfasse hier jeden Einkauf. Der Betrag wird vom bereits eingezahlten Einkaufsgeld abgezogen; die Erfassung erzeugt keine zweite Kontobuchung.'));
+      ? 'Der Kontorest wird centgenau übernommen: Vormonatsrest + Einzahlungen aufs Einkaufskonto − Einkäufe, die von diesem Konto bezahlt wurden. Giro-Einkäufe zählen zum 12-Monats-Ziel und mindern den Anteil der zahlenden Person. Das Monatsziel wird auf volle 10 € aufgerundet.'
+      : 'Erfasse hier jeden Einkauf und wähle das zahlende Konto. Einkäufe vom Girokonto mindern den Anteil der zahlenden Person; Einkäufe vom Einkaufsgeldkonto mindern den dort verfügbaren Betrag.'));
     remainingCard.appendChild(createSummaryMetrics(rollingBalanceEnabled ? [
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
-      { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Ausgegeben', value: euro(spentTotal), kind: spentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      { label: 'Aufs Konto eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
+      { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Jetzt verfügbar' : 'Fehlbetrag', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' }
     ] : [
       { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Ausgegeben', value: euro(spentTotal), kind: spentTotal > paidTotal ? 'danger' : '' },
+      { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
+      { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Noch verfügbar' : 'Über dem Eingezahlten', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' },
-      { label: 'Erfasste Einkäufe', value: String(currentExpenses.length) }
+      { label: 'Einkäufe gesamt', value: euro(spentTotal), hint: `${currentExpenses.length} Erfassung(en)` }
     ]));
     if (rollingBalanceEnabled) {
       const nextMonthKey = nextMonth(currentMonth);
@@ -15353,7 +15611,7 @@ function showPersonalEditor(personId, editPost) {
     } else {
       const table = document.createElement('table');
       table.className = 'list-table';
-      table.innerHTML = '<thead><tr><th>Datum</th><th>Einkauf</th><th>Betrag</th><th>Aktion</th></tr></thead>';
+      table.innerHTML = '<thead><tr><th>Datum</th><th>Einkauf</th><th>Bezahlt von</th><th>Betrag</th><th>Aktion</th></tr></thead>';
       const tbody = document.createElement('tbody');
       currentExpenses.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach((expense) => {
         const row = document.createElement('tr');
@@ -15362,6 +15620,12 @@ function showPersonalEditor(personId, editPost) {
         nameCell.appendChild(document.createTextNode(expense.name));
         if (expense.note) nameCell.appendChild(createUiEl('small', 'muted', expense.note));
         row.appendChild(nameCell);
+        const sourceName = expense.sourceNeedsReview
+          ? 'Quelle prüfen'
+          : (expense.fundingSource === 'personal_giro'
+          ? ((state.persons || []).find((person) => person.id === expense.fundedByPersonId)?.name || 'Persönliches Girokonto')
+          : 'Einkaufsgeldkonto');
+        row.appendChild(createUiEl('td', '', sourceName));
         row.appendChild(createUiEl('td', '', euro(expense.amount)));
         const actionCell = document.createElement('td');
         const editBtn = document.createElement('button');
@@ -15377,6 +15641,7 @@ function showPersonalEditor(personId, editPost) {
           if (!confirm(`Einkauf „${expense.name}“ über ${euro(expense.amount)} löschen?`)) return;
           deleteGroceryExpense(expense.id);
           addChangeLog('Einkaufsgeld', `Einkauf gelöscht: ${expense.name} · ${euro(expense.amount)}.`, expense.month);
+          syncGroceryTopUpExpense(expense.month, { silent: true });
           syncFutureGroceryTopUps(expense.month);
           saveState();
           render();
@@ -16708,8 +16973,16 @@ function showPersonalEditor(personId, editPost) {
 
     const householdTankStats = getTankHouseholdAverageStats(currentMonth, 12);
     const fuelAllocation = getFuelTopUpAllocation(currentMonth);
-    const bennyBudget = Number(fuelAllocation.allocations && fuelAllocation.allocations.benny || 0);
-    const madeleineBudget = Number(fuelAllocation.allocations && fuelAllocation.allocations.madeleine || 0);
+    const bennyPost = getTankExpensePost('benny');
+    const madeleinePost = getTankExpensePost('madeleine');
+    const bennyPaid = isPostPaidForMonth(bennyPost, currentMonth);
+    const madeleinePaid = isPostPaidForMonth(madeleinePost, currentMonth);
+    const bennyBudget = bennyPaid
+      ? Number(getEffectiveAmountForMonth(bennyPost, currentMonth) || 0)
+      : Number(fuelAllocation.allocations && fuelAllocation.allocations.benny || 0);
+    const madeleineBudget = madeleinePaid
+      ? Number(getEffectiveAmountForMonth(madeleinePost, currentMonth) || 0)
+      : Number(fuelAllocation.allocations && fuelAllocation.allocations.madeleine || 0);
     const bennyIncome = getIncomeWeightForPerson('benny', currentMonth);
     const madeleineIncome = getIncomeWeightForPerson('madeleine', currentMonth);
     const combinedIncome = bennyIncome + madeleineIncome;
@@ -16720,11 +16993,12 @@ function showPersonalEditor(personId, editPost) {
     forecastCard.appendChild(createUiEl('h3', '', '1. Monatsprognose'));
     forecastCard.appendChild(createUiEl('p', 'small muted', 'Geschätzter Bedarf und die geplante Aufteilung nach Einkommen.'));
     forecastCard.appendChild(createSummaryMetrics([
-      { label: 'Geschätzter Monatsbedarf', value: euro(householdTankStats.roundedBudget), kind: householdTankStats.roundedBudget > 0 ? 'success' : 'warning' },
-      { label: 'Bennys geplanter Anteil', value: euro(bennyBudget), hint: `${(bennyShare * 100).toFixed(1)} %` },
-      { label: 'Madeleines geplanter Anteil', value: euro(madeleineBudget), hint: `${(madeleineShare * 100).toFixed(1)} %` }
+      { label: '12-Monats-Durchschnitt', value: euro(householdTankStats.avgNet), hint: `${euro(householdTankStats.totals.net)} echt · ${euro(householdTankStats.projectedNetTotal)} Prognose` },
+      { label: 'Monatsziel', value: euro(householdTankStats.roundedBudget), kind: householdTankStats.roundedBudget > 0 ? 'success' : 'warning', hint: 'auf volle 10 € gerundet' },
+      { label: 'Bennys Anteil', value: euro(bennyBudget), hint: bennyPaid ? 'bereits bezahlt' : `${(bennyShare * 100).toFixed(1)} % · offen` },
+      { label: 'Madeleines Anteil', value: euro(madeleineBudget), hint: madeleinePaid ? 'bereits bezahlt' : `${(madeleineShare * 100).toFixed(1)} % · offen` }
     ]));
-    forecastCard.appendChild(createUiEl('div', 'small muted', householdTankStats.projectedCount > 0 ? `Grundlage: ${householdTankStats.realCount} echte Monate und ${householdTankStats.projectedCount} Prognosemonate.` : 'Grundlage: 12 echte Monate.'));
+    forecastCard.appendChild(createUiEl('div', 'small muted', `Grundlage: ${householdTankStats.realCount} echte Monate und ${householdTankStats.projectedCount} Prognosemonate. Der Durchschnitt zeigt den ungerundeten Monatsbedarf.`));
     card.appendChild(forecastCard);
 
     const settingsRow = document.createElement('div');
@@ -22057,6 +22331,8 @@ function createPotsCard() {
     if (monthKey < APP_FIRST_DATA_MONTH) monthKey = APP_FIRST_DATA_MONTH;
     currentMonth = monthKey;
     updateMonthListIfNeeded();
+    const actualMonth = dateToMonthKey(new Date());
+    if (monthKey >= actualMonth && syncIncomeBasedSharedTopUps(monthKey, 36)) saveState();
     if (persist) {
       normalizeAppMeta();
       state.appMeta.selectedMonth = monthKey;
@@ -22422,12 +22698,7 @@ function createPotsCard() {
   });
   window.addEventListener('pagehide', () => saveState());
 
-  const preciseCarrySyncKey = 'budgetPreciseCarrySync_v1';
-  if (!localStorage.getItem(preciseCarrySyncKey)) {
-    syncIncomeBasedSharedTopUps(currentMonth, 36);
-    localStorage.setItem(preciseCarrySyncKey, APP_VERSION);
-    saveState();
-  }
+  if (syncIncomeBasedSharedTopUps(actualMonthKey, 36)) saveState();
 
   updateSaveStatus();
   // Starte das Rendering
