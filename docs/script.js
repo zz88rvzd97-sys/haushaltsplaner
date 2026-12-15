@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.35';
+  const APP_VERSION = '3.36';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -1010,16 +1010,10 @@
   let automaticBrowserBackupInitialized = false;
   const savingsConfig = {
     minFree: 200,
-    reservesRatio: 0.7,
-    savingsRatio: 0.3,
-    startMonth: '2026-05',
-    reservePotShares: {
-      'Auto': 0.35,
-      'Urlaub': 0.15,
-      'Anschaffungen (inkl. Wohnen)': 0.25,
-      'Kleidung': 0.15,
-      'Freizeit': 0.10
-    }
+    reservesRatio: 0,
+    savingsRatio: 0,
+    startMonth: '2027-01',
+    reservePotShares: {}
   };
   const snowballConfig = {
     shortTermSkipMonths: 6,
@@ -10053,17 +10047,6 @@
       }
     }
 
-    const reserveCheckMonth = addMonths(savingsConfig.startMonth, 1);
-    const reserveCheckValue = getSavingsContribution(reserveCheckMonth) + Object.keys(savingsConfig.reservePotShares).reduce((sum, key) => sum + getReserveContributionForPot(key, reserveCheckMonth), 0);
-    if (monthDiff(savingsConfig.startMonth, reserveCheckMonth) >= 0 && Number.isFinite(reserveCheckValue)) {
-      items.push({
-        kind: 'success',
-        area: 'Rücklagen',
-        title: 'Datumslogik geprüft',
-        detail: `Rücklagen/Sparen werden auch nach dem Startmonat weiter berechnet.`
-      });
-    }
-
     if (items.filter((item) => item.kind === 'warning' || item.kind === 'danger').length === 0) {
       items.unshift({
         kind: 'success',
@@ -12245,15 +12228,14 @@
 
     const table = document.createElement('table');
     table.className = 'list-table';
-    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th><th>Rücklagen ab 200 €</th><th>Sparen ab 200 €</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
     const tbody = document.createElement('tbody');
     months.forEach(({ key, label }) => {
       const rawDetails = hasScenario ? computeMonthDetailsWithScenario(key) : computeMonthDetails(key);
       const details = applyDebtProjectionToForecastDetails(rawDetails, key, projectionMap);
       const free = details.free;
-      const distributable = details.distributable;
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonal)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td><td>${euro(details.reserves)}</td><td>${euro(details.savings)}</td>`;
+      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonal)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
