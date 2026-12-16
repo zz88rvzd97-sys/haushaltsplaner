@@ -1,7 +1,8 @@
 <!--
-  Haushaltsplaner Version 3.40
+  Haushaltsplaner Version 3.44
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
+<!-- Aktualisierung Version&nbsp;3.44: Die gemeinsamen Monatsanteile werden erst exakt nach verfügbarem Einkommen verteilt und danach pro Person auf den nächsten vollen 5-€-Betrag aufgerundet. Der Rundungsüberschuss bleibt als Puffer auf dem Gemeinschaftskonto. Cache-Version für die Berechnung erhöht. -->
 <!-- Aktualisierung Version&nbsp;3.40: Die Startübersicht trennt Monatsplan und tatsächlichen Giro-Puffer. Rücklagen werden in Monatszahlen und Vorschau getrennt von persönlichen Ausgaben gezeigt. Einkaufs- und Tankgeld-Anteile berücksichtigen bereits bezahlte Beiträge; Giro-Einkäufe werden ihrem Zahler gutgeschrieben und nicht vom Einkaufsgeldkonto abgezogen. Der Kontorest enthält den centgenauen Vormonatsrest. 12-Monats-Durchschnitte zeigen echte Monate und Prognosen getrennt. Ungeprüfte alte Zahlungsquellen erscheinen im Datencheck. Tankeingaben bleiben unverändert. -->
 <!-- Aktualisierung Version&nbsp;3.39: Wenn ein Monatsbeitrag als bezahlt markiert wird, werden 50 € direkt als Einzahlung dem Trade-Republic-Rücklagenstand gutgeschrieben. -->
 <!-- Aktualisierung Version&nbsp;3.09: Die Einkommensübersicht trennt den Betrag vor zusätzlicher Schuldentilgung, die zusätzliche Tilgung innerhalb des 800-€-Schuldenpools und den anschließend sicheren Rest. Die Monatsübersicht persönlicher Ausgaben zeigt bei nicht fälligen Quartalsposten keine irreführenden Monatsanteile mehr. -->
@@ -250,7 +251,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.43 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.44 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -277,9 +278,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.43</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.44</footer>
       </div>
     </div>
-    <script src="script.js?v=3.43"></script>
+    <script src="script.js?v=3.44"></script>
   </body>
 </html>
