@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.43
+/* * Haushaltsplaner Version 3.44
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,7 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.43';
+  const APP_VERSION = '3.44';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -7575,11 +7575,16 @@
     if (!persons || persons.length === 0) return result;
     let totalIncome = 0;
     persons.forEach(({ income }) => (totalIncome += income));
-    const roundingStep = 5;
     persons.forEach(({ person, income }) => {
       const ratio = totalIncome ? income / totalIncome : 0;
-      const base = ratio * totalMonthly + getPersonShift(person, monthKey);
-      result[person.id] = Math.ceil(base / roundingStep) * roundingStep;
+      const exactShare = ratio * totalMonthly;
+      const adjustedShare = exactShare + getPersonShift(person, monthKey);
+      // Calculate the personal share first, then round that person's amount
+      // upward. Work in cents and absorb floating-point noise at exact €5
+      // boundaries so an exact multiple is not incorrectly raised by €5.
+      const shareCents = Math.max(0, adjustedShare * 100);
+      const nextFiveEuroStep = Math.ceil((shareCents - 1e-7) / 500);
+      result[person.id] = nextFiveEuroStep * 5;
     });
     return result;
   }
@@ -14053,7 +14058,7 @@ function renderCommon() {
     distBox.appendChild(createUiEl(
       'p',
       'small muted',
-      'Die automatische Aufteilung nutzt das verfügbare Einkommen nach direktem Lohnabzug und rundet jeden Anteil auf die nächsten 5 €. Du kannst jeden Anteil für diesen Monat manuell ändern. Bei „Bisher überwiesen“ immer den Gesamtbetrag eintragen, der für diesen Monatsanteil bereits eingegangen ist.'
+      'Die App berechnet zuerst den exakten persönlichen Anteil aus dem verfügbaren Einkommen nach direktem Lohnabzug und rundet anschließend jeden Anteil einzeln auf den nächsten vollen 5-€-Betrag auf. Ein dadurch entstehender Überschuss bleibt als Puffer auf dem Gemeinschaftskonto. Du kannst jeden Anteil für diesen Monat manuell ändern. Bei „Bisher überwiesen“ immer den Gesamtbetrag eintragen, der für diesen Monatsanteil bereits eingegangen ist.'
     ));
     const distTable = document.createElement('table');
     distTable.className = 'list-table common-contribution-table';
