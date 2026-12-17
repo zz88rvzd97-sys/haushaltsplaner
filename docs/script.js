@@ -16077,6 +16077,48 @@ function showPersonalEditor(personId, editPost) {
       remainingCard.appendChild(createUiEl('p', 'small muted', 'Ausgleiche senken die erfassten Einkäufe und den rollenden Durchschnitt; sie zählen nicht als Einkauf oder Einzahlung.'));
       remainingCard.appendChild(adjustmentTable);
     }
+    if (currentWalletDebits.length) {
+      const debitTable = document.createElement('table');
+      debitTable.className = 'list-table';
+      debitTable.innerHTML = '<thead><tr><th>Datum</th><th>Sonstige Abbuchung / Übertrag</th><th>Betrag</th><th>Aktion</th></tr></thead>';
+      const debitBody = document.createElement('tbody');
+      currentWalletDebits.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach((debit) => {
+        const row = document.createElement('tr');
+        row.appendChild(createUiEl('td', '', debit.date ? formatSelfEmploymentDate(debit.date) : formatMonthLabel(debit.month)));
+        const nameCell = document.createElement('td');
+        nameCell.appendChild(document.createTextNode(debit.name));
+        if (debit.note) nameCell.appendChild(createUiEl('small', 'muted', debit.note));
+        row.appendChild(nameCell);
+        row.appendChild(createUiEl('td', '', '−' + euro(debit.amount)));
+        const actionCell = document.createElement('td');
+        const editButton = document.createElement('button');
+        editButton.type = 'button';
+        editButton.className = 'secondary compact';
+        editButton.textContent = 'Ändern';
+        editButton.addEventListener('click', () => showGroceryWalletDebitEditor(debit));
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'danger compact';
+        deleteButton.textContent = 'Löschen';
+        deleteButton.addEventListener('click', () => {
+          if (!confirm('Kontoabbuchung über ' + euro(debit.amount) + ' löschen?')) return;
+          deleteGroceryWalletDebit(debit.id);
+          addChangeLog('Einkaufsgeld', 'Sonstige Kontoabbuchung gelöscht: ' + debit.name + ' · ' + euro(debit.amount) + '.', debit.month);
+          syncGroceryTopUpExpense(debit.month, { silent: true });
+          syncFutureGroceryTopUps(debit.month);
+          saveState();
+          render();
+        });
+        actionCell.appendChild(editButton);
+        actionCell.appendChild(deleteButton);
+        row.appendChild(actionCell);
+        debitBody.appendChild(row);
+      });
+      debitTable.appendChild(debitBody);
+      remainingCard.appendChild(createUiEl('h4', '', 'Sonstige Abbuchungen und Überträge'));
+      remainingCard.appendChild(createUiEl('p', 'small muted', 'Diese Buchungen senken den verfügbaren Kontopuffer und den Übertrag. Sie zählen nicht als Lebensmitteleinkauf und fließen nicht in den 12-Monats-Durchschnitt ein.'));
+      remainingCard.appendChild(debitTable);
+    }
     parent.appendChild(remainingCard);
 
     const targetCard = document.createElement('div');
