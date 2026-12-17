@@ -7717,6 +7717,54 @@
     state.groceryAdjustments = getGroceryAdjustments().filter((entry) => entry.id !== adjustmentId);
   }
 
+  function normalizeGroceryWalletDebit(debit) {
+    if (!debit || typeof debit !== 'object') return null;
+    const amount = parseMoneyInput(debit.amount || 0);
+    if (!Number.isFinite(amount) || !(amount > 0)) return null;
+    const date = typeof debit.date === 'string' ? debit.date : '';
+    const month = isMonthKey(debit.month) ? debit.month : getMonthKeyFromDateValue(date, dateToMonthKey(new Date()));
+    return {
+      id: typeof debit.id === 'string' && debit.id ? debit.id : generateId(),
+      month,
+      date,
+      name: typeof debit.name === 'string' && debit.name.trim() ? debit.name.trim() : 'Sonstige Abbuchung',
+      amount: roundMoney(amount),
+      note: typeof debit.note === 'string' ? debit.note.trim() : ''
+    };
+  }
+
+  function normalizeGroceryWalletDebits() {
+    if (!Array.isArray(state.groceryWalletDebits)) state.groceryWalletDebits = [];
+    state.groceryWalletDebits = state.groceryWalletDebits
+      .map(normalizeGroceryWalletDebit)
+      .filter(Boolean)
+      .sort((a, b) => String(b.date || b.month).localeCompare(String(a.date || a.month)));
+  }
+
+  function getGroceryWalletDebits() {
+    normalizeGroceryWalletDebits();
+    return state.groceryWalletDebits;
+  }
+
+  function upsertGroceryWalletDebit(debit) {
+    const normalized = normalizeGroceryWalletDebit(debit);
+    if (!normalized) return null;
+    state.groceryWalletDebits = getGroceryWalletDebits().filter((entry) => entry.id !== normalized.id);
+    state.groceryWalletDebits.push(normalized);
+    normalizeGroceryWalletDebits();
+    return normalized;
+  }
+
+  function deleteGroceryWalletDebit(debitId) {
+    state.groceryWalletDebits = getGroceryWalletDebits().filter((entry) => entry.id !== debitId);
+  }
+
+  function getGroceryWalletDebitTotal(monthKey) {
+    return roundMoney(getGroceryWalletDebits()
+      .filter((debit) => debit.month === monthKey)
+      .reduce((sum, debit) => sum + Number(debit.amount || 0), 0));
+  }
+
   function getGroceryAdjustmentTotal(monthKey) {
     return roundMoney(getGroceryAdjustments()
       .filter((adjustment) => adjustment.month === monthKey)
