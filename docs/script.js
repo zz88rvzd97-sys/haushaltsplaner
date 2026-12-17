@@ -8859,7 +8859,7 @@
     const poolExpenses = getGroceryExpenses()
       .filter((expense) => expense.month === monthKey && expense.fundingSource !== 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
-    return roundMoney(Math.max(0, poolExpenses - getGroceryAdjustmentTotal(monthKey)));
+    return roundMoney(Math.max(0, poolExpenses - getGroceryAdjustmentTotal(monthKey)) + getGroceryWalletDebitTotal(monthKey));
   }
 
   function getGroceryRollingBalanceBefore(monthKey) {
@@ -15797,6 +15797,7 @@ function showPersonalEditor(personId, editPost) {
     const stillToPay = roundMoney(Number(calc.remainingTopUp || 0));
     const currentExpenses = getGroceryExpenses().filter((expense) => expense.month === currentMonth);
     const currentAdjustments = getGroceryAdjustments().filter((adjustment) => adjustment.month === currentMonth);
+    const currentWalletDebits = getGroceryWalletDebits().filter((debit) => debit.month === currentMonth);
     const adjustmentTotal = getGroceryAdjustmentTotal(currentMonth);
     const grossSpentTotal = roundMoney(currentExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
     const spentTotal = roundMoney(Math.max(0, grossSpentTotal - adjustmentTotal));
@@ -15804,9 +15805,10 @@ function showPersonalEditor(personId, editPost) {
       .filter((expense) => expense.fundingSource !== 'personal_giro')
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
     const poolSpentTotal = roundMoney(Math.max(0, poolGrossSpentTotal - adjustmentTotal));
+    const walletDebitTotal = getGroceryWalletDebitTotal(currentMonth);
     const rollingBalanceEnabled = currentMonth >= GROCERY_ROLLING_START_MONTH;
     const openingBalance = rollingBalanceEnabled ? getGroceryRollingBalanceBefore(currentMonth) : 0;
-    const availableTotal = roundMoney(openingBalance + paidTotal - poolSpentTotal);
+    const availableTotal = roundMoney(openingBalance + paidTotal - poolSpentTotal - walletDebitTotal);
     const groceryAverage = getGroceryAverageStats(currentMonth, 12);
     const basisText = manualTarget != null
       ? `Manuell für ${formatMonthLabel(currentMonth)}`
@@ -15889,12 +15891,14 @@ function showPersonalEditor(personId, editPost) {
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
       { label: 'Aufs Konto eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
       { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
       ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Jetzt verfügbar' : 'Fehlbetrag', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' }
     ] : [
       { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
       { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
+      ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
       ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Noch verfügbar' : 'Über dem Eingezahlten', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' },
