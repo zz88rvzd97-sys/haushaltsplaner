@@ -1,7 +1,8 @@
 <!--
-  Haushaltsplaner Version 3.46
+  Haushaltsplaner Version 3.47
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
+<!-- Aktualisierung Version&nbsp;3.47: Sondertilgungen gehen an die kleinste offene Schuld, die Teilzahlungen erlaubt; reine Vollablösungsvorgaben werden nur bei ausreichendem Betrag genutzt. -->
 <!-- Aktualisierung Version&nbsp;3.45: Einkaufsgeldkonto-Abbuchungen ohne Lebensmittelbezug werden separat erfasst und mindern Kontorest sowie Übertrag, aber nicht den Lebensmitteldurchschnitt. -->
 <!-- Aktualisierung Version&nbsp;3.44: Die gemeinsamen Monatsanteile werden erst exakt nach verfügbarem Einkommen verteilt und danach pro Person auf den nächsten vollen 5-€-Betrag aufgerundet. Der Rundungsüberschuss bleibt als Puffer auf dem Gemeinschaftskonto. Cache-Version für die Berechnung erhöht. -->
 <!-- Aktualisierung Version&nbsp;3.40: Die Startübersicht trennt Monatsplan und tatsächlichen Giro-Puffer. Rücklagen werden in Monatszahlen und Vorschau getrennt von persönlichen Ausgaben gezeigt. Einkaufs- und Tankgeld-Anteile berücksichtigen bereits bezahlte Beiträge; Giro-Einkäufe werden ihrem Zahler gutgeschrieben und nicht vom Einkaufsgeldkonto abgezogen. Der Kontorest enthält den centgenauen Vormonatsrest. 12-Monats-Durchschnitte zeigen echte Monate und Prognosen getrennt. Ungeprüfte alte Zahlungsquellen erscheinen im Datencheck. Tankeingaben bleiben unverändert. -->
@@ -252,7 +253,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.44 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.47 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -279,9 +280,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.46</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.47</footer>
       </div>
     </div>
-    <script src="script.js?v=3.46"></script>
+    <script src="script.js?v=3.47"></script>
   </body>
 </html>
