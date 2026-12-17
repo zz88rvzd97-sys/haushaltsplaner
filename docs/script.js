@@ -15946,6 +15946,11 @@ function showPersonalEditor(personId, editPost) {
     addAdjustmentBtn.className = 'secondary';
     addAdjustmentBtn.textContent = '+ Ausgleich erfassen';
     addAdjustmentBtn.addEventListener('click', () => showGroceryAdjustmentEditor());
+    const addWalletDebitBtn = document.createElement('button');
+    addWalletDebitBtn.type = 'button';
+    addWalletDebitBtn.className = 'secondary';
+    addWalletDebitBtn.textContent = '+ Kontoabbuchung';
+    addWalletDebitBtn.addEventListener('click', () => showGroceryWalletDebitEditor());
     const addExpenseBtn = document.createElement('button');
     addExpenseBtn.type = 'button';
     addExpenseBtn.className = 'primary';
@@ -15953,6 +15958,7 @@ function showPersonalEditor(personId, editPost) {
     addExpenseBtn.addEventListener('click', () => showGroceryExpenseEditor());
     expenseHeader.appendChild(expenseTitle);
     expenseHeader.appendChild(addAdjustmentBtn);
+    expenseHeader.appendChild(addWalletDebitBtn);
     expenseHeader.appendChild(addExpenseBtn);
     remainingCard.appendChild(expenseHeader);
     remainingCard.appendChild(createUiEl('p', 'small muted', rollingBalanceEnabled
