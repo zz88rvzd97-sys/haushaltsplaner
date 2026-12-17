@@ -15782,6 +15782,77 @@ function showPersonalEditor(personId, editPost) {
     ]);
   }
 
+  function showGroceryWalletDebitEditor(debit = null) {
+    const isNew = !debit;
+    const today = new Date();
+    const todayValue = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    const item = debit || { id: generateId(), month: currentMonth, date: todayValue, name: '', amount: 0, note: '' };
+    const content = document.createElement('div');
+    content.className = 'modal-form';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    dateInput.value = item.date || (item.month || currentMonth) + '-01';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.value = item.name || '';
+    nameInput.placeholder = 'z. B. Apotheke oder Übertrag';
+    const amountInput = document.createElement('input');
+    amountInput.type = 'text';
+    amountInput.inputMode = 'decimal';
+    amountInput.value = item.amount ? formatNumberInput(item.amount) : '';
+    amountInput.placeholder = 'z. B. 19,60';
+    row.appendChild(createLabelInput('Datum', dateInput));
+    row.appendChild(createLabelInput('Abbuchung / Übertrag', nameInput));
+    row.appendChild(createLabelInput('Betrag', amountInput));
+    content.appendChild(row);
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.value = item.note || '';
+    noteInput.placeholder = 'optional: Zahlungsweg oder Bezug';
+    content.appendChild(createLabelInput('Notiz', noteInput));
+    content.appendChild(createUiEl('p', 'small muted', 'Senkt den verfügbaren Einkaufsgeld-Kontopuffer und wird in den Folgemonat übertragen. Die Buchung zählt nicht als Lebensmitteleinkauf und verändert nicht den 12-Monats-Durchschnitt.'));
+    showModal(isNew ? 'Kontoabbuchung erfassen' : 'Kontoabbuchung bearbeiten', content, [
+      { label: 'Abbrechen', className: 'secondary', onClick: (close) => close() },
+      {
+        label: 'Speichern',
+        className: 'primary',
+        onClick: (close) => {
+          const amount = parseMoneyInput(amountInput.value);
+          if (!dateInput.value) return alert('Bitte ein Datum eintragen.');
+          if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
+          const month = getMonthKeyFromDateValue(dateInput.value, currentMonth);
+          const normalizedName = normalizeTextKey(nameInput.value.trim() || 'Sonstige Abbuchung');
+          const duplicate = getGroceryWalletDebits().find((entry) => entry.id !== item.id
+            && entry.date === dateInput.value
+            && normalizeTextKey(entry.name) === normalizedName
+            && Math.abs(Number(entry.amount || 0) - amount) < 0.005);
+          if (duplicate && !confirm('Möglicher Doppeleintrag: Eine Abbuchung „' + duplicate.name + '“ über ' + euro(duplicate.amount) + ' ist bereits erfasst. Trotzdem hinzufügen?')) return;
+          const saved = upsertGroceryWalletDebit({
+            id: item.id,
+            month,
+            date: dateInput.value,
+            name: nameInput.value.trim() || 'Sonstige Abbuchung',
+            amount,
+            note: noteInput.value.trim()
+          });
+          if (!saved) return alert('Die Kontoabbuchung konnte nicht gespeichert werden.');
+          addChangeLog('Einkaufsgeld', (isNew ? 'Kontoabbuchung erfasst' : 'Kontoabbuchung geändert') + ': ' + saved.name + ' · ' + euro(saved.amount) + '.', saved.month);
+          if (!isNew && item.month && item.month !== saved.month) {
+            syncGroceryTopUpExpense(item.month, { silent: true });
+            syncFutureGroceryTopUps(item.month);
+          }
+          syncGroceryTopUpExpense(saved.month, { silent: true });
+          syncFutureGroceryTopUps(saved.month);
+          saveState();
+          close();
+          render();
+        }
+      }
+    ]);
+  }
+
   function renderGroceryTopUpCard(parent) {
     normalizeBudgetTopUpsConfig();
     const calc = getGroceryTopUpAllocation(currentMonth);
