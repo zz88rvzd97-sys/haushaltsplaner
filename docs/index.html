@@ -1,7 +1,8 @@
 <!--
-  Haushaltsplaner Version 3.47
+  Haushaltsplaner Version 3.48
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
+<!-- Aktualisierung Version&nbsp;3.48: Ab Januar 2027 geht die Sondertilgung an die kleinste offene Schuld, die Zusatz- oder Teilzahlungen erlaubt. Frühere Monate behalten ihre bisherige Zielschuldregel; Vollablösungsvorgaben werden nur bei ausreichendem Betrag berücksichtigt. -->
 <!-- Aktualisierung Version&nbsp;3.47: Sondertilgungen gehen an die kleinste offene Schuld, die Teilzahlungen erlaubt; reine Vollablösungsvorgaben werden nur bei ausreichendem Betrag genutzt. -->
 <!-- Aktualisierung Version&nbsp;3.45: Einkaufsgeldkonto-Abbuchungen ohne Lebensmittelbezug werden separat erfasst und mindern Kontorest sowie Übertrag, aber nicht den Lebensmitteldurchschnitt. -->
 <!-- Aktualisierung Version&nbsp;3.44: Die gemeinsamen Monatsanteile werden erst exakt nach verfügbarem Einkommen verteilt und danach pro Person auf den nächsten vollen 5-€-Betrag aufgerundet. Der Rundungsüberschuss bleibt als Puffer auf dem Gemeinschaftskonto. Cache-Version für die Berechnung erhöht. -->
@@ -253,7 +254,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.47 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.48 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -280,9 +281,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.47</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.48</footer>
       </div>
     </div>
-    <script src="script.js?v=3.47"></script>
+    <script src="script.js?v=3.48"></script>
   </body>
 </html>
