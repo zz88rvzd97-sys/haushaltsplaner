@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.47
+/* * Haushaltsplaner Version 3.48
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -19,7 +19,8 @@
   const TANK_AVERAGE_START_MONTH = '2026-11';
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
-  const APP_VERSION = '3.47';
+  const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
+  const APP_VERSION = '3.48';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -3896,8 +3897,25 @@
     }) || null;
   }
 
+  function getHoistDebtBudgetCandidate(debts) {
+    return (debts || []).find((debt) => {
+      const key = normalizeTextKey(debt && debt.name || '');
+      return key.includes('hoist') || key.includes('targobank');
+    }) || null;
+  }
+
   function findFullPayoffCandidateBeforeSplit(debts, availableBudget, options = {}) {
     const budget = roundMoney(Math.max(0, Number(availableBudget || 0)));
+    if (isMonthKey(options.month) && options.month < SMALLEST_DEBT_EXTRA_START_MONTH) {
+      const legacyBudget = roundMoney(Math.max(0, Number(options.legacyBudget != null ? options.legacyBudget : budget)));
+      if (!(legacyBudget > 0)) return null;
+      const reserveDebtId = options.reserveDebtId || '';
+      const reserveAmount = roundMoney(Math.max(0, Number(options.reserveAmount || 0)));
+      return getFixedDebtBudgetCandidates(debts).find((debt) => {
+        const usableReserve = debt.id === reserveDebtId ? reserveAmount : 0;
+        return Number(debt.open || 0) <= legacyBudget + usableReserve + 0.005;
+      }) || null;
+    }
     const sharedReserve = roundMoney(Math.max(0, Number(options.sharedReserve || 0)));
     const reserveAmount = roundMoney(Math.max(0, Number(options.reserveAmount || 0)));
     if (!(budget + sharedReserve + reserveAmount > 0)) return null;
@@ -4106,9 +4124,11 @@
         : 0;
       const fullPayoffCandidateBeforeSplit = monthlyTarget > 0
         ? findFullPayoffCandidateBeforeSplit(planDebts, fullPayoffBudgetBeforeSplit, {
+          month,
           reserveDebtId: automaticPayoffPlan ? automaticPayoffPlan.targetDebtId : '',
           reserveAmount: dedicatedReserve,
-          sharedReserve: debtSavingsReserve
+          sharedReserve: debtSavingsReserve,
+          legacyBudget: roundMoney(fullPayoffBudgetBeforeSplit + debtSavingsReserve)
         })
         : null;
       // Das gesamte Zusatzbudget bleibt zusammen, wenn damit bereits eine Schuld
@@ -4201,9 +4221,9 @@
       // Ab Oktober 2026 gilt der feste Grundpool von 800 Euro. Ab Januar 2027
       // erhöht das Einkommen oberhalb der persönlichen Schwellen das Zusatzbudget.
       // Bereits gezahlte Beträge und Pflicht-/Normalraten zählen zuerst. Die
-      // verbleibende Summe geht an die kleinste zulässige Schuld; wenn diese
-      // vollständig ablösbar ist, wird sie geschlossen. Die Höhe hängt
-      // ausdrücklich nicht vom freien Haushaltsbetrag ab.
+      // Ab Januar 2027 geht die verbleibende Summe an die kleinste zulässige
+      // Schuld. Frühere Monate behalten ihre bisherige Zielschuldregel. Wenn
+      // die kleinste zulässige Schuld vollständig ablösbar ist, wird sie geschlossen.
       let unallocatedBudget = 0;
       if (monthlyTarget > 0) {
         let availableBudget = roundMoney(Math.max(0, monthlyTarget - alreadyPaid - base - extra));
@@ -4211,11 +4231,25 @@
           // Nach jeder Ablösung wird die kleinste noch zulässige Schuld neu
           // gesucht. Vollablösung-only-Gläubiger werden übersprungen, wenn das
           // aktuelle Budget samt Rücklage nicht für die Gesamtforderung reicht.
-          let target = getSmallestDebtBudgetTarget(planDebts, availableBudget, {
+          const targetOptions = {
             reserveDebtId: automaticPayoffPlan ? automaticPayoffPlan.targetDebtId : '',
             reserveAmount: dedicatedReserve,
             sharedReserve: debtSavingsReserve
-          });
+          };
+          let target;
+          let candidates = [];
+          if (month >= SMALLEST_DEBT_EXTRA_START_MONTH) {
+            target = getSmallestDebtBudgetTarget(planDebts, availableBudget, targetOptions);
+          } else {
+            candidates = getFixedDebtBudgetCandidates(planDebts);
+            if (!candidates.length) break;
+            const fullPayoffCandidate = findFullPayoffCandidateBeforeSplit(
+              planDebts,
+              roundMoney(availableBudget + debtSavingsReserve),
+              { ...targetOptions, month }
+            );
+            target = fullPayoffCandidate || getHoistDebtBudgetCandidate(candidates);
+          }
           if (!target) break;
 
           const isAutomaticReserveTarget = !!(automaticPayoffPlan && target.id === automaticPayoffPlan.targetDebtId);
@@ -4234,7 +4268,13 @@
             // Forderung vollständig gedeckt ist. Bei flexiblen Schulden bleibt
             // der kleinste zulässige offene Betrag auch für eine Teilzahlung Ziel.
             if (neededFromBudget > availableBudget + 0.005) {
-              break;
+              if (month < SMALLEST_DEBT_EXTRA_START_MONTH) {
+                const flexibleTarget = getHoistDebtBudgetCandidate(candidates);
+                if (!flexibleTarget) break;
+                target = flexibleTarget;
+              } else {
+                break;
+              }
             } else {
               const basePaymentIndex = payments.findIndex((payment) => payment.type === 'rate' && payment.debt === target.name);
               const basePayment = basePaymentIndex >= 0 ? Number(payments[basePaymentIndex].amount || 0) : 0;
@@ -18519,7 +18559,7 @@ function showPersonalEditor(personId, editPost) {
 
     const note = document.createElement('p');
     note.className = 'small muted';
-    note.textContent = `Ab Oktober 2026 bindet die App jeden Monat den 800-€-Grundpool. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Nach den Standardraten geht die Sondertilgung an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Vereinbarte Raten bleiben unverändert.`;
+    note.textContent = `Ab Oktober 2026 bindet die App jeden Monat den 800-€-Grundpool. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
     card.appendChild(note);
     return card;
   }
@@ -18539,7 +18579,7 @@ function showPersonalEditor(personId, editPost) {
     const titleWrap = document.createElement('div');
     titleWrap.appendChild(createUiEl('span', 'pill success', `Start ${formatMonthLabel(snowballConfig.monthlyTargetStartMonth)}`));
     titleWrap.appendChild(createUiEl('h3', '', `Ratenvorschlag für ${formatMonthLabel(targetMonth)}`));
-    titleWrap.appendChild(createUiEl('p', 'small muted', `Die App rechnet jeden Monat neu. Nach den unveränderten Standardraten geht die Sondertilgung an die kleinste offene Schuld, für die sie zulässig ist. Schulden mit Vollablösungsvorgabe werden nur berücksichtigt, wenn Budget und Rücklage die ganze Forderung decken. Der 800-€-Grundpool bleibt bestehen; ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}). Vereinbarte Monatsraten bleiben unverändert.`));
+    titleWrap.appendChild(createUiEl('p', 'small muted', `Die App rechnet jeden Monat neu. Ab Januar 2027 geht die Sondertilgung nach den unveränderten Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Schulden mit Vollablösungsvorgabe werden nur berücksichtigt, wenn Budget und Rücklage die ganze Forderung decken. Der 800-€-Grundpool bleibt bestehen; ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}). Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Monatsraten bleiben unverändert.`));
     const recalculationMonth = state.appMeta && state.appMeta.debtPlanLastRecalculatedMonth;
     const recalculationDebtName = state.appMeta && state.appMeta.debtPlanLastRecalculatedDebtName;
     if (isMonthKey(recalculationMonth) && recalculationDebtName) {
