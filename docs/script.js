@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.48
+/* * Haushaltsplaner Version 3.49
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -20,7 +20,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.48';
+  const APP_VERSION = '3.49';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -4023,6 +4023,7 @@
         nextDueMonth: isMonthKey(debt.nextDueMonth) ? debt.nextDueMonth : startMonth,
         snowballEligible: isInstallmentDebtForSnowball(debt, startMonth),
         paymentType: debt.paymentType,
+        paymentRuleMode: debt.paymentRuleMode,
         scheduledMonth: isMonthKey(debt.nextDueMonth) ? debt.nextDueMonth : '',
         creditorRule: debt.creditorRule && typeof debt.creditorRule === 'object' ? { ...debt.creditorRule } : null,
         excludeReason: getSnowballExcludeReason(debt, startMonth)
