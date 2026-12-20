@@ -1,8 +1,9 @@
 <!--
-  Haushaltsplaner Version 3.49
+  Haushaltsplaner Version 3.50
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
 <!-- Aktualisierung Version&nbsp;3.49: Ab Januar 2027 geht die Sondertilgung an die kleinste offene Schuld, die Zusatz- oder Teilzahlungen erlaubt. Frühere Monate behalten ihre bisherige Zielschuldregel; Vollablösungsvorgaben werden nur bei ausreichendem Betrag berücksichtigt. -->
+<!-- Aktualisierung Version&nbsp;3.50: Nach dem Monatsabschluss wechselt die App direkt in den Folgemonat. Einkaufs- und Tankgeld zeigen Vormerkungen getrennt von abgebuchten Umsätzen sowie einen Kontostandsabgleich. Das App-Logo wird ohne Zuschnitt dargestellt. -->
 <!-- Aktualisierung Version&nbsp;3.47: Sondertilgungen gehen an die kleinste offene Schuld, die Teilzahlungen erlaubt; reine Vollablösungsvorgaben werden nur bei ausreichendem Betrag genutzt. -->
 <!-- Aktualisierung Version&nbsp;3.45: Einkaufsgeldkonto-Abbuchungen ohne Lebensmittelbezug werden separat erfasst und mindern Kontorest sowie Übertrag, aber nicht den Lebensmitteldurchschnitt. -->
 <!-- Aktualisierung Version&nbsp;3.44: Die gemeinsamen Monatsanteile werden erst exakt nach verfügbarem Einkommen verteilt und danach pro Person auf den nächsten vollen 5-€-Betrag aufgerundet. Der Rundungsüberschuss bleibt als Puffer auf dem Gemeinschaftskonto. Cache-Version für die Berechnung erhöht. -->
@@ -178,12 +179,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Privater Haushaltsplaner für Einnahmen, Ausgaben und Schulden.">
     <title>Haushaltsplaner – Benny &amp; Madeleine</title>
-    <link rel="stylesheet" href="style.css?v=3.40">
-    <link rel="manifest" href="manifest.json?v=3.41">
-    <link rel="stylesheet" href="visual-refresh.css?v=3.41">
+    <link rel="stylesheet" href="style.css?v=3.50">
+    <link rel="manifest" href="manifest.json?v=3.50">
+    <link rel="stylesheet" href="visual-refresh.css?v=3.50">
 
-    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.16">
-    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.16">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.50">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.50">
     <meta name="theme-color" content="#173f30">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -193,7 +194,7 @@
     <div class="app-shell">
       <header class="app-sidebar">
         <div class="brand-row">
-          <div class="brand-logo" aria-hidden="true"><img class="brand-logo-image" src="icon-192.png?v=3.16" alt=""></div>
+          <div class="brand-logo" aria-hidden="true"><img class="brand-logo-image" src="icon-512.png?v=3.50" alt=""></div>
           <div class="brand-copy">
             <h1>Haushaltsplaner</h1>
             <span>Benny &amp; Madeleine</span>
@@ -254,7 +255,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.49 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.50 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -281,9 +282,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.49</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.50</footer>
       </div>
     </div>
-    <script src="script.js?v=3.49"></script>
+    <script src="script.js?v=3.50"></script>
   </body>
 </html>

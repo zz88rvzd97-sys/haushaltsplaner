@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.49
+/* * Haushaltsplaner Version 3.50
  *
  * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
  * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
@@ -20,7 +20,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.49';
+  const APP_VERSION = '3.50';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -943,6 +943,7 @@
     groceryExpenses: [],
     groceryAdjustments: [],
     groceryWalletDebits: [],
+    accountBalanceChecks: { groceries: {}, fuel: {} },
     selfEmployment: {
       businessName: '',
       taxMode: 'small_business',
@@ -1233,6 +1234,21 @@
     if (!Array.isArray(state.taxRefunds)) state.taxRefunds = [];
     if (!Array.isArray(state.groceryExpenses)) state.groceryExpenses = [];
     if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
+    if (!state.accountBalanceChecks || typeof state.accountBalanceChecks !== 'object' || Array.isArray(state.accountBalanceChecks)) {
+      state.accountBalanceChecks = { groceries: {}, fuel: {} };
+    }
+    ['groceries', 'fuel'].forEach((type) => {
+      if (!state.accountBalanceChecks[type] || typeof state.accountBalanceChecks[type] !== 'object' || Array.isArray(state.accountBalanceChecks[type])) {
+        state.accountBalanceChecks[type] = {};
+      }
+      Object.entries(state.accountBalanceChecks[type]).forEach(([month, entry]) => {
+        if (!isMonthKey(month) || !entry || !Number.isFinite(Number(entry.amount))) delete state.accountBalanceChecks[type][month];
+        else state.accountBalanceChecks[type][month] = {
+          amount: roundMoney(Number(entry.amount)),
+          recordedAt: typeof entry.recordedAt === 'string' ? entry.recordedAt : ''
+        };
+      });
+    });
     if (!Array.isArray(state.contracts)) state.contracts = [];
     if (!Array.isArray(state.contractSuggestionDismissals)) state.contractSuggestionDismissals = [];
     normalizeSelfEmployment();
@@ -5249,9 +5265,32 @@
   }
 
 
-  function getMonthKeyFromDateValue(dateValue, fallbackMonth = currentMonth) {
+  function getMonthKeyFromDateValue(dateValue, fallbackMonth = currentMonth, options = {}) {
     const match = String(dateValue || '').match(/^(\d{4})-(\d{2})/);
-    return match ? `${match[1]}-${match[2]}` : (isMonthKey(fallbackMonth) ? fallbackMonth : dateToMonthKey(new Date()));
+    if (!match) return isMonthKey(fallbackMonth) ? fallbackMonth : dateToMonthKey(new Date());
+    const dateMonth = `${match[1]}-${match[2]}`;
+    let bookingMonth = isMonthKey(fallbackMonth) ? fallbackMonth : dateMonth;
+    // Nach dem Abschluss geht jede neue Erfassung in den aktiven Folgemonat,
+    // auch wenn das Belegdatum noch im abgeschlossenen Kalendermonat liegt.
+    if (isMonthClosed(dateMonth) && options.allowClosedMonth !== true) {
+      if (bookingMonth <= dateMonth) bookingMonth = getNextOpenMonth(dateMonth);
+      while (isMonthClosed(bookingMonth)) bookingMonth = nextMonth(bookingMonth);
+      return bookingMonth;
+    }
+    return dateMonth;
+  }
+
+  function getBookingMonthForNewEntry(dateValue, fallbackMonth = currentMonth) {
+    let bookingMonth = getMonthKeyFromDateValue(dateValue, fallbackMonth);
+    if (isMonthKey(bookingMonth) && isMonthClosed(bookingMonth)) bookingMonth = getNextOpenMonth(bookingMonth);
+    if (isMonthKey(fallbackMonth) && bookingMonth !== fallbackMonth) setCurrentMonth(bookingMonth);
+    return bookingMonth;
+  }
+
+  function getNextOpenMonth(monthKey) {
+    let next = nextMonth(monthKey);
+    while (isMonthClosed(next)) next = nextMonth(next);
+    return next;
   }
 
   function getTaxRefundOverallSummary() {
@@ -5424,7 +5463,7 @@
 
   function transferBufferToTaxRefund(post, refund, dateValue = '', noteText = '') {
     if (!post || !refund) return false;
-    const targetMonth = getMonthKeyFromDateValue(dateValue, currentMonth);
+    const targetMonth = getBookingMonthForNewEntry(dateValue, currentMonth);
     if (!confirmClosedMonthChange(targetMonth, 'Die Ausgabe wird in die Steuererstattung umgebucht.')) return false;
     const amount = Number(getEffectiveAmountForMonth(post, targetMonth) || post.amount || 0);
     // Die Ausgabe wechselt den fachlichen Bereich. Ein vorhandener alter
@@ -5473,7 +5512,7 @@
 
   function showTaxPurchaseToBufferModal(refund, purchase) {
     if (!refund || !purchase) return;
-    const originalMonth = getMonthKeyFromDateValue(purchase.date, currentMonth);
+    const originalMonth = getMonthKeyFromDateValue(purchase.date, currentMonth, { allowClosedMonth: true });
     const defaultTarget = addMonths(originalMonth, 1);
     const content = document.createElement('div');
     content.innerHTML = `<p class="small muted">Der Kauf wird aus der Steuererstattung entfernt. Dadurch steigt der Rest der Steuererstattung wieder. Gleichzeitig wird eine sonstige Ausgabe im Zielmonat angelegt.</p>`;
@@ -5711,7 +5750,11 @@
   // Der Monat aus einem importierten Backup bleibt erhalten. Beim normalen Start
   // wird nicht mehr automatisch auf den echten Kalendermonat umgeschaltet und gespeichert,
   // weil das importierte Sicherungen scheinbar überschrieben wirken lassen konnte.
-  const startMonthKey = isMonthKey(state.appMeta.selectedMonth) ? state.appMeta.selectedMonth : actualMonthKey;
+  const storedMonthKey = isMonthKey(state.appMeta.selectedMonth) ? state.appMeta.selectedMonth : '';
+  const startMonthKey = storedMonthKey
+      ? (isMonthClosed(storedMonthKey) ? getNextOpenMonth(storedMonthKey) : storedMonthKey)
+    : actualMonthKey;
+  if (storedMonthKey && storedMonthKey !== startMonthKey) state.appMeta.selectedMonth = startMonthKey;
   let currentMonth = startMonthKey;
   let monthList = getSelectableMonths(currentMonth);
   normalizeSavingsGoalsConfig();
@@ -7680,6 +7723,7 @@
       name: typeof expense.name === 'string' && expense.name.trim() ? expense.name.trim() : 'Einkauf',
       amount,
       note: typeof expense.note === 'string' ? expense.note : '',
+      pending: expense.pending === true || expense.status === 'pending',
       paymentMethod: normalizeHouseholdPaymentMethod(expense.paymentMethod),
       fundingSource: expense.fundingSource === 'personal_giro' ? 'personal_giro' : 'pool',
       fundedByPersonId: typeof expense.fundedByPersonId === 'string' ? expense.fundedByPersonId : '',
@@ -7810,7 +7854,7 @@
 
   function getGroceryMonthlyTotals() {
     const totals = new Map();
-    getGroceryExpenses().forEach((expense) => {
+    getGroceryExpenses().filter((expense) => !expense.pending).forEach((expense) => {
       const row = totals.get(expense.month) || { month: expense.month, grossAmount: 0, adjustment: 0, amount: 0, count: 0 };
       row.grossAmount += Number(expense.amount || 0);
       row.count += 1;
@@ -8843,6 +8887,78 @@
     };
   }
 
+  function getHouseholdPoolCalculatedBalance(type, monthKey = currentMonth) {
+    if (type === 'groceries') {
+      const openingBalance = getGroceryRollingBalanceBefore(monthKey);
+      const paid = getGroceryMonthPaidTotal(monthKey);
+      const spent = getGroceryMonthSpentTotal(monthKey);
+      return roundMoney(openingBalance + paid - spent);
+    }
+    const live = getFuelPoolLiveStatus(monthKey);
+    return roundMoney(live.funded - live.spent);
+  }
+
+  function getHouseholdPoolBalanceCheck(type, monthKey = currentMonth) {
+    const entries = state.accountBalanceChecks && state.accountBalanceChecks[type];
+    return entries && entries[monthKey] ? entries[monthKey] : null;
+  }
+
+  function setHouseholdPoolBalanceCheck(type, monthKey, amount) {
+    if (!isMonthKey(monthKey) || (type !== 'groceries' && type !== 'fuel')) return false;
+    if (!state.accountBalanceChecks || typeof state.accountBalanceChecks !== 'object') state.accountBalanceChecks = { groceries: {}, fuel: {} };
+    if (!state.accountBalanceChecks[type] || typeof state.accountBalanceChecks[type] !== 'object') state.accountBalanceChecks[type] = {};
+    state.accountBalanceChecks[type][monthKey] = { amount: roundMoney(amount), recordedAt: new Date().toISOString() };
+    return true;
+  }
+
+  function renderHouseholdPoolBalanceCheck(parent, type) {
+    if (!parent || (type !== 'groceries' && type !== 'fuel')) return;
+    const monthKey = currentMonth;
+    const title = type === 'groceries' ? 'Einkaufsgeldkonto abgleichen' : 'Tankgeldkonto abgleichen';
+    const category = type === 'groceries' ? 'Einkaufsgeld' : 'Tankgeld';
+    const calculated = getHouseholdPoolCalculatedBalance(type, monthKey);
+    const saved = getHouseholdPoolBalanceCheck(type, monthKey);
+    const card = document.createElement('div');
+    card.className = 'card account-balance-check-card';
+    card.appendChild(createUiEl('h3', '', title));
+    card.appendChild(createUiEl('p', 'small muted', 'Trage den abgelesenen Kontostand ein. Der Abgleich vergleicht nur die Zahlen und verändert keine Buchungen. Vormerkungen sind im berechneten verfügbaren Rest bereits abgezogen.'));
+
+    const row = document.createElement('div');
+    row.className = 'row account-balance-check-form';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.placeholder = 'z. B. 282,96';
+    input.value = saved ? formatNumberInput(saved.amount) : '';
+    const saveButton = document.createElement('button');
+    saveButton.type = 'button';
+    saveButton.className = 'secondary';
+    saveButton.textContent = saved ? 'Ist-Stand aktualisieren' : 'Ist-Stand speichern';
+    saveButton.addEventListener('click', () => {
+      if (!input.value.trim()) return alert('Bitte einen Kontostand eingeben.');
+      const amount = parseMoneyInput(input.value);
+      if (!Number.isFinite(amount)) return alert('Bitte einen gültigen Kontostand eingeben.');
+      if (!setHouseholdPoolBalanceCheck(type, monthKey, amount)) return;
+      addChangeLog(category, `${formatMonthLabel(monthKey)} Kontostand abgeglichen: ${euro(amount)} eingetragen.`, monthKey);
+      saveState();
+      render();
+    });
+    row.appendChild(createLabelInput('Abgelesener Kontostand €', input));
+    row.appendChild(saveButton);
+    card.appendChild(row);
+
+    card.appendChild(createSummaryMetrics([
+      { label: 'App-Berechnung', value: euro(calculated) },
+      { label: 'Eingetragener Ist-Stand', value: saved ? euro(saved.amount) : 'Noch nicht erfasst', kind: saved ? 'success' : 'warning' },
+      ...(saved ? [{ label: 'Abweichung (Ist − App)', value: euro(roundMoney(saved.amount - calculated)), kind: Math.abs(saved.amount - calculated) < 0.01 ? 'success' : 'warning' }] : [])
+    ]));
+    if (saved && saved.recordedAt) {
+      const date = new Date(saved.recordedAt);
+      if (!Number.isNaN(date.getTime())) card.appendChild(createUiEl('div', 'small muted', `Ist-Stand erfasst am ${date.toLocaleDateString('de-DE')} um ${date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}.`));
+    }
+    parent.appendChild(card);
+  }
+
   function syncFuelCarryoverFromMonth(monthKey) {
     if (!isMonthKey(monthKey)) return 0;
     const nextMonthKey = nextMonth(monthKey);
@@ -9046,7 +9162,7 @@
     return true;
   }
 
-  function getTankHouseholdMonthlyRecord(monthKey) {
+  function getTankHouseholdMonthlyRecord(monthKey, options = {}) {
     const b = getTankMonthlyRecord('benny', monthKey);
     const m = getTankMonthlyRecord('madeleine', monthKey);
     const receiptStats = getTankReceiptHouseholdStatsForMonth(monthKey);
@@ -9054,10 +9170,10 @@
     return {
       month: monthKey,
       km: Number(b.km || 0) + Number(m.km || 0),
-      liters: hasReceipts ? receiptStats.liters : Number(b.liters || 0) + Number(m.liters || 0),
-      paid: hasReceipts ? receiptStats.paid : Number(b.paid || 0) + Number(m.paid || 0),
-      cashback: hasReceipts ? receiptStats.cashback : Number(b.cashback || 0) + Number(m.cashback || 0),
-      netCost: hasReceipts ? receiptStats.netCost : Number(b.netCost || 0) + Number(m.netCost || 0),
+      liters: hasReceipts ? (options.excludePending ? receiptStats.postedLiters : receiptStats.liters) : Number(b.liters || 0) + Number(m.liters || 0),
+      paid: hasReceipts ? (options.excludePending ? receiptStats.postedPaid : receiptStats.paid) : Number(b.paid || 0) + Number(m.paid || 0),
+      cashback: hasReceipts ? (options.excludePending ? receiptStats.postedCashback : receiptStats.cashback) : Number(b.cashback || 0) + Number(m.cashback || 0),
+      netCost: hasReceipts ? (options.excludePending ? receiptStats.postedNetCost : receiptStats.netCost) : Number(b.netCost || 0) + Number(m.netCost || 0),
       receiptCount: hasReceipts ? receiptStats.receiptCount : Number(b.receiptCount || 0) + Number(m.receiptCount || 0),
       bennyKm: Number(b.km || 0),
       madeleineKm: Number(m.km || 0)
@@ -9078,7 +9194,7 @@
     });
     return Array.from(months)
       .sort((a, b) => String(b).localeCompare(String(a)))
-      .map((month) => getTankHouseholdMonthlyRecord(month))
+      .map((month) => getTankHouseholdMonthlyRecord(month, { excludePending: true }))
       .filter((entry) => Number(entry.netCost || 0) > 0);
   }
 
@@ -9181,6 +9297,7 @@
       paid,
       cashback,
       netCost,
+      pending: !!(receipt && (receipt.pending === true || receipt.status === 'pending')),
       isCanister: !!(receipt && receipt.isCanister),
       paymentMethod: normalizeHouseholdPaymentMethod(receipt && receipt.paymentMethod),
       allocations: {
@@ -9218,9 +9335,16 @@
       stats.paid += Number(receipt.paid || 0);
       stats.cashback += Number(receipt.cashback || 0);
       stats.netCost += Number(receipt.netCost || 0);
+      if (receipt.pending) stats.pendingNetCost += Number(receipt.netCost || 0);
+      else {
+        stats.postedNetCost += Number(receipt.netCost || 0);
+        stats.postedPaid += Number(receipt.paid || 0);
+        stats.postedCashback += Number(receipt.cashback || 0);
+        stats.postedLiters += Number(receipt.liters || 0);
+      }
       stats.receiptCount += 1;
       return stats;
-    }, { liters: 0, paid: 0, cashback: 0, netCost: 0, receiptCount: 0 });
+    }, { liters: 0, paid: 0, cashback: 0, netCost: 0, pendingNetCost: 0, postedNetCost: 0, postedPaid: 0, postedCashback: 0, postedLiters: 0, receiptCount: 0 });
   }
 
   function getTankMonthlyRecord(personKey, monthKey) {
@@ -9937,7 +10061,7 @@
     const labelWrap = document.createElement('div');
     labelWrap.className = 'global-month-label';
     const eyebrow = document.createElement('span');
-    eyebrow.textContent = 'Aktiver Monat';
+    eyebrow.textContent = 'Aktiver Buchungsmonat';
     const title = document.createElement('strong');
     title.textContent = formatMonthLabel(currentMonth);
     labelWrap.appendChild(eyebrow);
@@ -9958,7 +10082,8 @@
     todayButton.className = 'ghost-btn compact';
     todayButton.textContent = 'Aktueller Monat';
     todayButton.addEventListener('click', () => {
-      setCurrentMonth(dateToMonthKey(new Date()));
+      const actualMonth = dateToMonthKey(new Date());
+      setCurrentMonth(isMonthClosed(actualMonth) ? getNextOpenMonth(actualMonth) : actualMonth);
       render();
     });
     controls.appendChild(todayButton);
@@ -13152,13 +13277,22 @@
     const details = buildMonthCloseSnapshot(monthKey, options);
     if (!state.monthlyClosings || typeof state.monthlyClosings !== 'object') state.monthlyClosings = {};
     state.monthlyClosings[monthKey] = details;
-    syncIncomeBasedSharedTopUps(nextMonth(monthKey), 36);
+    const nextBookingMonth = getNextOpenMonth(monthKey);
+    syncIncomeBasedSharedTopUps(nextBookingMonth, 36);
+    syncFuelTopUpExpenses(nextBookingMonth);
+    syncGroceryTopUpExpense(nextBookingMonth);
+    syncAllLinkedDebtRatesFromPosts(nextBookingMonth, 36, { silent: true });
+    currentMonth = nextBookingMonth;
+    monthList = getSelectableMonths(currentMonth);
+    if (!state.appMeta || typeof state.appMeta !== 'object') state.appMeta = {};
+    state.appMeta.selectedMonth = nextBookingMonth;
+    state.appMeta.lastPreparedMonth = nextBookingMonth;
     // Neue Rücklagenlogik ab 1.83: Der Monatsabschluss speichert nur den Beleg.
     // Rücklagen-Posten werden gezielt im Bereich „Rücklagen & Töpfe“ eingezahlt.
     const transferText = monthKey >= CARRYOVER_START_MONTH
       ? ` · ${euro(details.carryoverOut)} automatisch nach ${formatMonthLabel(details.carryoverToMonth)} übernommen`
       : '';
-    addChangeLog('Monatsabschluss', `Monat abgeschlossen: Beleg gespeichert${transferText}`, monthKey);
+    addChangeLog('Monatsabschluss', `Monat abgeschlossen: Beleg gespeichert${transferText} · neuer Erfassungsmonat ${formatMonthLabel(nextBookingMonth)}`, monthKey);
     saveState();
   }
 
@@ -15335,8 +15469,8 @@ function showPersonalEditor(personId, editPost) {
   }
 
 
-  function persistTankReceiptEntry({ month, date, paid, cashback = 0, isCanister = false, note = '' }) {
-    const entryMonth = getMonthKeyFromDateValue(date, month);
+  function persistTankReceiptEntry({ month, date, paid, cashback = 0, isCanister = false, pending = false, note = '' }) {
+    const entryMonth = getBookingMonthForNewEntry(date, month);
     if (!isMonthKey(entryMonth) || entryMonth < TANK_REAL_DATA_START_MONTH) {
       alert('Echte Tankdaten werden ab Juni 2026 erfasst.');
       return false;
@@ -15359,6 +15493,7 @@ function showPersonalEditor(personId, editPost) {
       paid,
       cashback,
       isCanister,
+      pending,
       allocations: {},
       note
     });
@@ -15391,6 +15526,14 @@ function showPersonalEditor(personId, editPost) {
     row.appendChild(createLabelInput('Cashback/Coupon €', cashbackInput));
     content.appendChild(row);
 
+    const pendingLabel = document.createElement('label');
+    pendingLabel.className = 'checkbox-row';
+    const pendingInput = document.createElement('input');
+    pendingInput.type = 'checkbox';
+    pendingLabel.appendChild(pendingInput);
+    pendingLabel.appendChild(document.createTextNode(' Noch vorgemerkt (vom verfügbaren Tankgeld abziehen)'));
+    content.appendChild(pendingLabel);
+
     const noteInput = document.createElement('input');
     noteInput.type = 'text';
     noteInput.placeholder = 'optional: Tankstelle oder Hinweis';
@@ -15415,8 +15558,8 @@ function showPersonalEditor(personId, editPost) {
           const cashback = parseMoneyInput(cashbackInput.value || 0);
           if (!Number.isFinite(paid) || !(paid > 0)) return alert('Bitte einen bezahlten Betrag größer als 0 eintragen.');
           if (!Number.isFinite(cashback) || cashback < 0) return alert('Bitte einen gültigen Cashback-/Couponbetrag eintragen.');
-          const month = getMonthKeyFromDateValue(dateInput.value, currentMonth);
-          if (!persistTankReceiptEntry({ month, date: dateInput.value, paid, cashback, isCanister: canisterInput.checked, note: noteInput.value.trim() })) return;
+          const month = getBookingMonthForNewEntry(dateInput.value, currentMonth);
+          if (!persistTankReceiptEntry({ month, date: dateInput.value, paid, cashback, isCanister: canisterInput.checked, pending: pendingInput.checked, note: noteInput.value.trim() })) return;
           close();
           render();
         }
@@ -15430,7 +15573,7 @@ function showPersonalEditor(personId, editPost) {
     const box = document.createElement('div');
     box.className = 'card';
     box.appendChild(createUiEl('h3', '', 'Tankbons und Kanister ab Juni erfassen'));
-    box.appendChild(createUiEl('p', 'small muted', 'Trage Datum und bezahlten Betrag ein. Jeder Kauf zählt als tatsächliche Ausgabe des gemeinsamen Kraftstoffvorrats, auch wenn der Sprit erst später aus einem Kanister genutzt wird. Die Höhe des Topfs folgt den echten Käufen und der Verbrauchsprognose; eure Einzahlungen werden automatisch nach dem verfügbaren Einkommen nach Lohnabzug verteilt.'));
+    box.appendChild(createUiEl('p', 'small muted', 'Trage Datum und bezahlten Betrag ein. Tankbons mindern den verfügbaren Tanktopf sofort; vorgemerkte Beträge fließen erst nach Abbuchung in den 12-Monats-Durchschnitt ein.'));
 
     const form = document.createElement('div');
     form.className = 'row tank-receipt-form';
@@ -15462,6 +15605,14 @@ function showPersonalEditor(personId, editPost) {
     canWrap.appendChild(canInput);
     canWrap.appendChild(document.createTextNode(' Kanister / mitgebracht'));
     form.appendChild(canWrap);
+    const pendingWrap = document.createElement('label');
+    pendingWrap.className = 'checkbox-row';
+    const pendingInput = document.createElement('input');
+    pendingInput.type = 'checkbox';
+    inputs.pending = pendingInput;
+    pendingWrap.appendChild(pendingInput);
+    pendingWrap.appendChild(document.createTextNode(' Noch vorgemerkt (vom verfügbaren Tankgeld abziehen)'));
+    form.appendChild(pendingWrap);
     const noteWrap = document.createElement('div');
     const noteLab = document.createElement('label');
     noteLab.textContent = 'Notiz';
@@ -15491,6 +15642,7 @@ function showPersonalEditor(personId, editPost) {
         paid,
         cashback,
         isCanister: inputs.isCanister.checked,
+        pending: inputs.pending.checked,
         note: inputs.note.value
       })) return;
       render();
@@ -15506,13 +15658,28 @@ function showPersonalEditor(personId, editPost) {
       details.appendChild(summary);
       const table = document.createElement('table');
       table.className = 'list-table compact-table';
-      table.innerHTML = '<thead><tr><th>Datum</th><th>bezahlt</th><th>gespart</th><th>Art / Hinweis</th><th></th></tr></thead>';
+      table.innerHTML = '<thead><tr><th>Datum</th><th>bezahlt</th><th>gespart</th><th>Art / Hinweis</th><th>Status</th><th></th></tr></thead>';
       const tbody = document.createElement('tbody');
       currentReceipts.forEach((receipt) => {
         const tr = document.createElement('tr');
         const note = `${receipt.isCanister ? 'Kanister' : 'Tankstelle'}${receipt.note ? ' · ' + escapeHtml(receipt.note) : ''}`;
         tr.innerHTML = `<td>${receipt.date || '-'}</td><td>${euro(receipt.paid)}</td><td>${euro(receipt.cashback)}</td><td>${note}</td>`;
+        const statusCell = document.createElement('td');
+        statusCell.appendChild(createUiEl('span', `pill ${receipt.pending ? 'warning' : 'success'}`, receipt.pending ? 'Vorgemerkt' : 'Abgebucht'));
+        tr.appendChild(statusCell);
         const td = document.createElement('td');
+        const statusBtn = document.createElement('button');
+        statusBtn.type = 'button';
+        statusBtn.className = 'secondary compact-action';
+        statusBtn.textContent = receipt.pending ? 'Als abgebucht markieren' : 'Als vorgemerkt markieren';
+        statusBtn.addEventListener('click', () => {
+          const pending = !receipt.pending;
+          upsertTankReceipt({ ...receipt, pending });
+          syncAllTankgeldExpenses({ silent: true, monthKey: nextMonth(receipt.month) });
+          addChangeLog('Tankgeld', `Tankbon ${receipt.date || formatMonthLabel(receipt.month)} als ${pending ? 'vorgemerkt' : 'abgebucht'} markiert.`, receipt.month);
+          saveState();
+          render();
+        });
         const del = document.createElement('button');
         del.type = 'button';
         del.className = 'danger compact-action';
@@ -15525,6 +15692,7 @@ function showPersonalEditor(personId, editPost) {
             render();
           }
         });
+        td.appendChild(statusBtn);
         td.appendChild(del);
         tr.appendChild(td);
         tbody.appendChild(tr);
@@ -15649,6 +15817,7 @@ function showPersonalEditor(personId, editPost) {
       name: '',
       amount: 0,
       note: '',
+      pending: false,
       fundingSource: 'pool',
       fundedByPersonId: '',
       sourceNeedsReview: false,
@@ -15691,6 +15860,15 @@ function showPersonalEditor(personId, editPost) {
     content.appendChild(createLabelInput('Zahlungsquelle', fundingSourceSelect));
     content.appendChild(fundedByField);
 
+    const pendingLabel = document.createElement('label');
+    pendingLabel.className = 'checkbox-row';
+    const pendingInput = document.createElement('input');
+    pendingInput.type = 'checkbox';
+    pendingInput.checked = item.pending === true;
+    pendingLabel.appendChild(pendingInput);
+    pendingLabel.appendChild(document.createTextNode(' Noch vorgemerkt (vom verfügbaren Kontorest abziehen)'));
+    content.appendChild(pendingLabel);
+
     const noteInput = document.createElement('input');
     noteInput.type = 'text';
     noteInput.value = item.note || '';
@@ -15699,7 +15877,7 @@ function showPersonalEditor(personId, editPost) {
 
     const hint = document.createElement('p');
     hint.className = 'small muted';
-    hint.textContent = 'Einkäufe vom Giro werden dem zahlenden Anteil gutgeschrieben und nicht vom Stand des Einkaufsgeldkontos abgezogen. Einkäufe vom Einkaufsgeldkonto mindern den dort verfügbaren Betrag.';
+    hint.textContent = 'Giro-Einkäufe werden dem zahlenden Anteil gutgeschrieben. Vorgemerkte Einkäufe mindern bereits den verfügbaren Kontorest, fließen aber erst nach der Abbuchung in den 12-Monats-Durchschnitt ein.';
     content.appendChild(hint);
 
     showModal(isNew ? 'Einkauf erfassen' : 'Einkauf bearbeiten', content, [
@@ -15722,11 +15900,14 @@ function showPersonalEditor(personId, editPost) {
           if (duplicate && !confirm(`Möglicher Doppeleintrag: „${duplicate.name}“ über ${euro(duplicate.amount)} vom ${formatSelfEmploymentDate(duplicate.date)} ist bereits erfasst. Trotzdem hinzufügen?`)) return;
           const saved = upsertGroceryExpense({
             id: item.id,
-            month: getMonthKeyFromDateValue(dateInput.value, currentMonth),
+            month: isNew
+              ? getBookingMonthForNewEntry(dateInput.value, currentMonth)
+              : getMonthKeyFromDateValue(dateInput.value, item.month, { allowClosedMonth: true }),
             date: dateInput.value,
             name: nameInput.value.trim() || 'Einkauf',
             amount,
             note: noteInput.value.trim(),
+            pending: pendingInput.checked,
             fundingSource: fundingSourceSelect.value,
             fundedByPersonId: fundingSourceSelect.value === 'personal_giro' ? fundedBySelect.value : '',
             sourceNeedsReview: false
@@ -15791,7 +15972,9 @@ function showPersonalEditor(personId, editPost) {
           const amount = parseMoneyInput(amountInput.value);
           if (!dateInput.value) return alert('Bitte ein Datum eintragen.');
           if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
-          const month = getMonthKeyFromDateValue(dateInput.value, currentMonth);
+          const month = isNew
+            ? getBookingMonthForNewEntry(dateInput.value, currentMonth)
+            : getMonthKeyFromDateValue(dateInput.value, item.month, { allowClosedMonth: true });
           const duplicate = getGroceryAdjustments().find((entry) => entry.id !== item.id
             && entry.date === dateInput.value
             && Math.abs(Number(entry.amount || 0) - amount) < 0.005);
@@ -15859,7 +16042,9 @@ function showPersonalEditor(personId, editPost) {
           const amount = parseMoneyInput(amountInput.value);
           if (!dateInput.value) return alert('Bitte ein Datum eintragen.');
           if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
-          const month = getMonthKeyFromDateValue(dateInput.value, currentMonth);
+          const month = isNew
+            ? getBookingMonthForNewEntry(dateInput.value, currentMonth)
+            : getMonthKeyFromDateValue(dateInput.value, item.month, { allowClosedMonth: true });
           const normalizedName = normalizeTextKey(nameInput.value.trim() || 'Sonstige Abbuchung');
           const duplicate = getGroceryWalletDebits().find((entry) => entry.id !== item.id
             && entry.date === dateInput.value
@@ -15911,6 +16096,9 @@ function showPersonalEditor(personId, editPost) {
     const spentTotal = roundMoney(Math.max(0, grossSpentTotal - adjustmentTotal));
     const poolGrossSpentTotal = roundMoney(currentExpenses
       .filter((expense) => expense.fundingSource !== 'personal_giro')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
+    const poolPendingTotal = roundMoney(currentExpenses
+      .filter((expense) => expense.fundingSource !== 'personal_giro' && expense.pending)
       .reduce((sum, expense) => sum + Number(expense.amount || 0), 0));
     const poolSpentTotal = roundMoney(Math.max(0, poolGrossSpentTotal - adjustmentTotal));
     const walletDebitTotal = getGroceryWalletDebitTotal(currentMonth);
@@ -16004,14 +16192,16 @@ function showPersonalEditor(personId, editPost) {
     remainingCard.appendChild(createSummaryMetrics(rollingBalanceEnabled ? [
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
       { label: 'Aufs Konto eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      { label: 'Vom Konto abgebucht', value: euro(Math.max(0, poolSpentTotal - poolPendingTotal)), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      ...(poolPendingTotal > 0 ? [{ label: 'Vorgemerkt', value: euro(poolPendingTotal), hint: 'im verfügbaren Rest bereits berücksichtigt' }] : []),
       ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
       ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
       { label: availableTotal >= 0 ? 'Jetzt verfügbar' : 'Fehlbetrag', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' }
     ] : [
       { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Vom Konto ausgegeben', value: euro(poolSpentTotal), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
+      { label: 'Vom Konto abgebucht', value: euro(Math.max(0, poolSpentTotal - poolPendingTotal)), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
+      ...(poolPendingTotal > 0 ? [{ label: 'Vorgemerkt', value: euro(poolPendingTotal), hint: 'im verfügbaren Rest bereits berücksichtigt' }] : []),
       ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
       ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
       { label: 'Giro-Einkäufe', value: euro(personalGiroPaid), hint: 'beim Zahler angerechnet' },
@@ -16030,7 +16220,7 @@ function showPersonalEditor(personId, editPost) {
     } else {
       const table = document.createElement('table');
       table.className = 'list-table';
-      table.innerHTML = '<thead><tr><th>Datum</th><th>Einkauf</th><th>Bezahlt von</th><th>Betrag</th><th>Aktion</th></tr></thead>';
+      table.innerHTML = '<thead><tr><th>Datum</th><th>Einkauf</th><th>Bezahlt von</th><th>Betrag</th><th>Status</th><th>Aktion</th></tr></thead>';
       const tbody = document.createElement('tbody');
       currentExpenses.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach((expense) => {
         const row = document.createElement('tr');
@@ -16046,7 +16236,24 @@ function showPersonalEditor(personId, editPost) {
           : 'Einkaufsgeldkonto');
         row.appendChild(createUiEl('td', '', sourceName));
         row.appendChild(createUiEl('td', '', euro(expense.amount)));
+        const statusCell = document.createElement('td');
+        const statusPill = createUiEl('span', `pill ${expense.pending ? 'warning' : 'success'}`, expense.pending ? 'Vorgemerkt' : 'Abgebucht');
+        statusCell.appendChild(statusPill);
+        row.appendChild(statusCell);
         const actionCell = document.createElement('td');
+        const statusBtn = document.createElement('button');
+        statusBtn.type = 'button';
+        statusBtn.className = 'secondary compact';
+        statusBtn.textContent = expense.pending ? 'Als abgebucht markieren' : 'Als vorgemerkt markieren';
+        statusBtn.addEventListener('click', () => {
+          const nextPending = !expense.pending;
+          upsertGroceryExpense({ ...expense, pending: nextPending });
+          syncGroceryTopUpExpense(expense.month, { silent: true });
+          syncFutureGroceryTopUps(expense.month);
+          addChangeLog('Einkaufsgeld', `${expense.name}: ${nextPending ? 'als vorgemerkt' : 'als abgebucht'} markiert.`, expense.month);
+          saveState();
+          render();
+        });
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'secondary compact';
@@ -16065,6 +16272,7 @@ function showPersonalEditor(personId, editPost) {
           saveState();
           render();
         });
+        actionCell.appendChild(statusBtn);
         actionCell.appendChild(editBtn);
         actionCell.appendChild(deleteBtn);
         row.appendChild(actionCell);
@@ -16239,6 +16447,7 @@ function showPersonalEditor(personId, editPost) {
     grocerySection.appendChild(card);
 
     renderGroceryTopUpCard(grocerySection);
+    renderHouseholdPoolBalanceCheck(grocerySection, 'groceries');
   }
 
   function showSmokingExpenseEditor(expense = null) {
@@ -16295,7 +16504,9 @@ function showPersonalEditor(personId, editPost) {
           if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
           const saved = upsertSmokingExpense({
             id: item.id,
-            month: getMonthKeyFromDateValue(dateInput.value, currentMonth),
+            month: isNew
+              ? getBookingMonthForNewEntry(dateInput.value, currentMonth)
+              : getMonthKeyFromDateValue(dateInput.value, item.month, { allowClosedMonth: true }),
             date: dateInput.value,
             name: nameInput.value.trim() || 'Rauchzeug',
             amount,
@@ -17403,7 +17614,8 @@ function showPersonalEditor(personId, editPost) {
     const live = getFuelPoolLiveStatus(currentMonth);
     const balanceMetrics = createSummaryMetrics([
       { label: 'Eingezahlt', value: calc.active ? euro(live.paidTopUp) : 'ab Juli 2026', kind: live.paidTopUp > 0 ? 'success' : 'warning' },
-      { label: 'Für Tanken ausgegeben', value: calc.active ? euro(live.spent) : 'ab Juli 2026' }
+      { label: 'Für Tanken abgebucht', value: calc.active ? euro(roundMoney(live.spent - Number(live.receipts.pendingNetCost || 0))) : 'ab Juli 2026' },
+      ...(Number(live.receipts.pendingNetCost || 0) > 0 ? [{ label: 'Vorgemerkt', value: euro(live.receipts.pendingNetCost), hint: 'im verfügbaren Rest bereits abgezogen' }] : [])
     ]);
     balanceMetrics.classList.add('tank-balance-metrics');
     card.appendChild(balanceMetrics);
@@ -17662,6 +17874,7 @@ function showPersonalEditor(personId, editPost) {
     settingsDetails.appendChild(householdTankInfo);
 
     renderFuelTopUpCard(card);
+    renderHouseholdPoolBalanceCheck(card, 'fuel');
 
     const tankSyncInfo = document.createElement('div');
     tankSyncInfo.className = 'info-box';
@@ -22959,24 +23172,25 @@ function createPotsCard() {
 
   function syncCurrentMonthToActualDate() {
     const actualMonth = dateToMonthKey(new Date());
+    const bookingMonth = isMonthClosed(actualMonth) ? getNextOpenMonth(actualMonth) : actualMonth;
     normalizeAppMeta();
     let changed = false;
     if (state.appMeta.lastAutoMonthCheck !== actualMonth) {
-      currentMonth = actualMonth;
+      currentMonth = bookingMonth;
       monthList = getSelectableMonths(currentMonth);
       state.appMeta.lastAutoMonthCheck = actualMonth;
-      state.appMeta.selectedMonth = actualMonth;
+      state.appMeta.selectedMonth = bookingMonth;
       changed = true;
     }
-    if (state.appMeta.lastPreparedMonth !== actualMonth) {
-      syncFuelTopUpExpenses(actualMonth);
-      syncGroceryTopUpExpense(actualMonth);
-      syncAllLinkedDebtRatesFromPosts(actualMonth, 36, { silent: true });
-      state.appMeta.lastPreparedMonth = actualMonth;
+    if (state.appMeta.lastPreparedMonth !== bookingMonth) {
+      syncFuelTopUpExpenses(bookingMonth);
+      syncGroceryTopUpExpense(bookingMonth);
+      syncAllLinkedDebtRatesFromPosts(bookingMonth, 36, { silent: true });
+      state.appMeta.lastPreparedMonth = bookingMonth;
       addChangeLog(
         'Monatsstart',
-        `${formatMonthLabel(actualMonth)} automatisch vorbereitet: laufende Kosten, Aufstockungen und verknüpfte Schuldenraten geprüft.`,
-        actualMonth
+        `${formatMonthLabel(bookingMonth)} automatisch vorbereitet: laufende Kosten, Aufstockungen und verknüpfte Schuldenraten geprüft.`,
+        bookingMonth
       );
       changed = true;
     }
