@@ -56,6 +56,58 @@ body {
 .app-sidebar .global-month-meta-value { font-variant-numeric: tabular-nums; font-weight: 720 !important; }
 .app-sidebar .side-nav-heading { color: rgba(242, 248, 243, .52) !important; letter-spacing: .12em !important; }
 
+/* Das Logo wird vollständig und ohne vergrößerten Zuschnitt gezeigt. */
+.brand-logo {
+  width: 48px !important;
+  height: 48px !important;
+  flex: 0 0 48px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  border: 0 !important;
+  border-radius: 14px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.brand-logo-image {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  object-fit: contain !important;
+  border-radius: 14px !important;
+  transform: none !important;
+}
+
+.account-balance-check-card {
+  border-color: rgba(22, 75, 50, .18) !important;
+}
+
+.account-balance-check-form {
+  align-items: end;
+  margin: .75rem 0;
+}
+
+.account-balance-check-form > div {
+  flex: 1 1 220px;
+}
+
+.account-balance-check-form > button {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 720px) {
+  .brand-logo {
+    width: 40px !important;
+    height: 40px !important;
+    flex-basis: 40px !important;
+    border-radius: 12px !important;
+  }
+
+  .brand-logo-image { border-radius: 12px !important; }
+  .account-balance-check-form > button { width: 100%; }
+}
+
 .app-sidebar .side-nav-link {
   min-height: 2.7rem !important;
   border: 1px solid transparent !important;
