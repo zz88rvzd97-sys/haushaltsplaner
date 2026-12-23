@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.52
+/* * Haushaltsplaner Version 3.53
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.52';
+  const APP_VERSION = '3.53';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -3712,7 +3712,7 @@
   function buildDebtForecastProjection(startMonth = currentMonth, horizon = 24, options = {}) {
     const map = {};
     Array.from({ length: horizon }, (_, index) => addMonths(startMonth, index)).forEach((month) => {
-      map[month] = { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
+      map[month] = { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, poolTopUpReduction: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
     });
 
     const snowball = buildSnowballPlan(startMonth, horizon, { incomeResolver: options.incomeResolver });
@@ -3730,6 +3730,7 @@
       map[row.month].base += Number(row.base || 0);
       map[row.month].snowballExtra += Math.max(0, Number(row.extra || 0) - deferredAmount);
       map[row.month].dynamicExtra = (Number(map[row.month].dynamicExtra || 0) + Number(row.dynamicExtra || 0));
+      map[row.month].poolTopUpReduction = roundMoney(Number(map[row.month].poolTopUpReduction || 0) + Number(row.poolTopUpReduction || 0));
       map[row.month].dayMoneyTransfer += dayMoneyTransfer;
       map[row.month].creditorPayments += Math.max(0, fixedPool - dayMoneyTransfer);
       if (row.notes) map[row.month].notes.push(row.notes);
@@ -3756,7 +3757,7 @@
 
   function applyDebtProjectionToForecastDetails(details, monthKey, projectionMap) {
     const linkedDebtCosts = getLinkedDebtCostTotalForMonth(monthKey);
-    const projected = projectionMap && projectionMap[monthKey] ? projectionMap[monthKey] : { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
+    const projected = projectionMap && projectionMap[monthKey] ? projectionMap[monthKey] : { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, poolTopUpReduction: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
     const debtPlanned = Number(projected.planned || 0);
     const debtAlreadyReserved = Number(details.debtBudgetReserved != null ? details.debtBudgetReserved : linkedDebtCosts);
     const debtAdjustment = debtAlreadyReserved - debtPlanned;
@@ -3771,6 +3772,7 @@
       debtBase: Number(projected.base || 0),
       debtSnowballExtra: Number(projected.snowballExtra || 0),
       debtDynamicExtra: Number(projected.dynamicExtra || 0),
+      debtPoolTopUpReduction: Number(projected.poolTopUpReduction || 0),
       debtDayMoneyTransfer: Number(projected.dayMoneyTransfer || 0),
       debtCreditorPayments: Number(projected.creditorPayments || 0),
       debtNotes: projected.notes || [],
@@ -3833,7 +3835,42 @@
   function getMonthlyDebtBudgetForMonth(monthKey, incomeResolver = null) {
     if (!isMonthKey(monthKey) || monthKey < snowballConfig.monthlyTargetStartMonth) return 0;
     return roundMoney(Math.max(0, getFixedMonthlyDebtTargetForMonth(monthKey)
-      + getIncomeLinkedDebtExtraForMonth(monthKey, incomeResolver)));
+      + getIncomeLinkedDebtExtraForMonth(monthKey, incomeResolver)
+      + getHouseholdPoolTopUpReductionForMonth(monthKey).total));
+  }
+
+  function getHouseholdPoolTopUpReductionForMonth(monthKey) {
+    if (!isMonthKey(monthKey) || monthKey < snowballConfig.incomeLinkedExtraStartMonth) {
+      return { groceries: 0, fuel: 0, total: 0 };
+    }
+
+    // Nach einem Monatsabschluss darf ein positives Kontoguthaben die nächste
+    // Einzahlung senken. Die dadurch frei bleibende Summe wird an den Schuldenpool
+    // gebunden. Cashback ist bereits im geschlossenen Guthaben enthalten. Girokäufe
+    // zählen nicht als Ersparnis: Sie stehen sowohl im Vergleich ohne Übertrag als
+    // auch im tatsächlichen Restbetrag als bereits bezahlter Teil des Einkaufsziels.
+    const grocery = getGroceryTopUpAllocation(monthKey);
+    const fuel = getFuelTopUpAllocation(monthKey);
+    const groceryPaid = Math.max(0, Number(grocery.paid || 0));
+    const groceryPersonalPaid = Math.max(0, Number(grocery.personalPaid || 0));
+    const groceryWithoutCarryover = Math.max(0, Number(grocery.target || 0) - groceryPaid - groceryPersonalPaid);
+    const groceryWithCarryover = Math.max(0, Number(grocery.topUp || 0) - groceryPaid - groceryPersonalPaid);
+    const groceries = grocery.active
+      ? roundMoney(Math.max(0, groceryWithoutCarryover - groceryWithCarryover))
+      : 0;
+
+    const fuelPaid = Math.max(0, Number(fuel.paid || 0));
+    const fuelWithoutCarryover = Math.max(0, Number(fuel.target || 0) - fuelPaid);
+    const fuelWithCarryover = Math.max(0, Number(fuel.topUp || 0) - fuelPaid);
+    const fuelAmount = fuel.active
+      ? roundMoney(Math.max(0, fuelWithoutCarryover - fuelWithCarryover))
+      : 0;
+
+    return {
+      groceries,
+      fuel: fuelAmount,
+      total: roundMoney(groceries + fuelAmount)
+    };
   }
 
   function getFixedMonthlyDebtTargetForMonth(monthKey) {
@@ -3882,6 +3919,7 @@
 
   function getDebtBudgetReservationForMonth(monthKey, options = {}) {
     const linkedDebtCosts = roundMoney(Math.max(0, getLinkedDebtCostTotalForMonth(monthKey)));
+    const householdPoolTopUpReduction = getHouseholdPoolTopUpReductionForMonth(monthKey);
     const hasDebtActivity = (state.debts || []).some((debt) => Number(debt && debt.amountOpen || 0) > 0.005
       || getDebtCompletedMonth(debt) === monthKey
       || getDebtCoveredAmountForMonth(debt, monthKey) > 0.005);
@@ -3905,6 +3943,7 @@
     ));
     return {
       monthlyTarget,
+      householdPoolTopUpReduction,
       linkedDebtCosts,
       requiredDebtPayments,
       deferredAmount,
@@ -4113,6 +4152,7 @@
       let generalDebtSavingsWithdrawal = 0;
       let generalDebtSavingsWithdrawalDebtId = '';
       const incomeLinkedExtra = getIncomeLinkedDebtExtraForMonth(month, options.incomeResolver);
+      const poolTopUpReduction = getHouseholdPoolTopUpReductionForMonth(month).total;
       const monthlyTarget = getMonthlyDebtBudgetForMonth(month, options.incomeResolver);
       const alreadyPaid = i === 0 ? roundMoney(getDebtPaidAmountForMonth(month)) : 0;
       active.forEach((debt) => { debt.rate = getDebtRateForMonth(debt, month); });
@@ -4486,7 +4526,8 @@
         smallPayoffTopUp,
         dynamicExtra: incomeLinkedExtra,
         incomeLinkedExtra,
-        fixedMonthlyTarget: monthlyTarget > 0 ? roundMoney(Math.max(0, monthlyTarget - incomeLinkedExtra)) : 0,
+        poolTopUpReduction,
+        fixedMonthlyTarget: monthlyTarget > 0 ? getFixedMonthlyDebtTargetForMonth(month) : 0,
         alreadyPaid,
         plannedOpen: roundMoney(base + extra),
         total: roundMoney(alreadyPaid + base + extra),
@@ -5243,6 +5284,7 @@
       businessBudgetHasActivity: businessBudget.hasActivity,
       debtBudgetTarget: Number(debtBudget.monthlyTarget || 0),
       debtBudgetReserved: Number(debtBudget.reservedTotal || 0),
+      debtBudgetPoolTopUpReduction: Number(debtBudget.householdPoolTopUpReduction && debtBudget.householdPoolTopUpReduction.total || 0),
       debtBudgetAlreadyInCosts: Number(debtBudget.linkedDebtCosts || 0),
       debtBudgetAdditionalReservation: Number(debtBudget.additionalReservation || 0),
       freeBeforeDebtBudget,
@@ -12051,6 +12093,7 @@
       ...(totalReserve > 0 ? [['Rücklage', euro(totalReserve)]] : []),
       ...(options.debtBudget ? [
         ['Schuldenbudget insgesamt', euro(options.debtBudget.monthlyTarget || 0)],
+        ['Weniger Einkaufs-/Tankgeld einzahlen', euro(options.debtBudget.householdPoolTopUpReduction && options.debtBudget.householdPoolTopUpReduction.total || 0)],
         ['Davon Raten bereits eingeplant', euro(options.debtBudget.linkedDebtCosts || 0)],
         ['Zusätzlich für Schuldentilgung eingeplant', euro(options.debtBudget.additionalReservation || 0)],
         ['Sicher frei nach Tilgung', euro(options.safeFree || 0)]
@@ -12281,6 +12324,7 @@
       const debtStrip = div('buffer-strip debt-budget-strip');
       debtStrip.appendChild(createBufferItem('S', 'Schulden-Pool im verfügbaren Betrag', euro(debtBudgetSummary.reservedTotal)));
       debtStrip.appendChild(createBufferItem('✓', 'Davon schon in persönlichen/gemeinsamen Kosten', euro(debtBudgetSummary.linkedDebtCosts)));
+      debtStrip.appendChild(createBufferItem('E', 'Weniger Einkaufs-/Tankgeld einzahlen', euro(debtBudgetSummary.householdPoolTopUpReduction && debtBudgetSummary.householdPoolTopUpReduction.total || 0)));
       debtStrip.appendChild(createBufferItem('+', 'Zusätzlich für Schulden gebunden', euro(debtBudgetSummary.additionalReservation)));
       debtStrip.appendChild(createBufferItem('T', 'Diesen Monat aufs Tagesgeld', euro(debtBudgetSummary.dayMoneyTransfer)));
       const debtChip = div('buffer-status-chip success', 'Bleibt vollständig für Schulden');
@@ -13249,20 +13293,20 @@
     const projectionMap = buildDebtForecastProjection(currentMonth, forecastHorizon, { incomeResolver });
     const debtInfo = document.createElement('div');
     debtInfo.className = 'notice success';
-    debtInfo.textContent = `Der feste Schulden-Grundpool beträgt im aktuellen Planmonat ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Bis Dezember 2026 waren es 800 €; ab Januar 2027 sind es 835 €. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen zusätzlich für Sondertilgungen eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
+    debtInfo.textContent = `Der feste Schulden-Grundpool beträgt im aktuellen Planmonat ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Bis Dezember 2026 waren es 800 €; ab Januar 2027 sind es 835 €. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen und die nach Monatsabschluss tatsächlich geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Cashback zählt im Einkaufs-/Tankgeld-Rest mit. Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
     card.appendChild(debtInfo);
     card.appendChild(renderForecastTimelineCard(months, hasScenario, projectionMap));
 
     const table = document.createElement('table');
     table.className = 'list-table';
-    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>TR-Rücklage</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>TR-Rücklage</th><th>Schulden-Pool</th><th>Einkaufs-/Tankgeld weniger eingezahlt</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
     const tbody = document.createElement('tbody');
     months.forEach(({ key, label }) => {
       const rawDetails = hasScenario ? computeMonthDetailsWithScenario(key) : computeMonthDetails(key);
       const details = applyDebtProjectionToForecastDetails(rawDetails, key, projectionMap);
       const free = details.free;
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonalExpenses || 0)}</td><td>${euro(details.reserveTotal || 0)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
+      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonalExpenses || 0)}</td><td>${euro(details.reserveTotal || 0)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtPoolTopUpReduction || 0)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -18642,7 +18686,7 @@ function showPersonalEditor(personId, editPost) {
     head.appendChild(createUiEl('span', openAmount > 0.005 ? 'pill warning' : 'pill success', openAmount > 0.005 ? `${euro(openAmount)} zu bearbeiten` : 'Monatsziel erledigt'));
     card.appendChild(head);
     const fixedMonthlyPool = getFixedMonthlyDebtTargetForMonth(monthKey);
-    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt in diesem Monat ${euro(fixedMonthlyPool)}. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich als Sondertilgungsbudget berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}).`));
+    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt in diesem Monat ${euro(fixedMonthlyPool)}. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 kommen Monatsnetto oberhalb der persönlichen Schwellen und die nach Monatsabschluss geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich dazu (${getIncomeLinkedDebtExtraRuleSummary()}).`));
     if (monthKey === snowballConfig.monthlyTargetStartMonth) {
       card.appendChild(createUiEl('div', 'notice info', 'Neustart des Schuldenplans: Geplante, aber nicht wirklich zurückgelegte Beträge aus September werden nicht übernommen. Ab Oktober zählt eine Schulden-Rücklage erst nach deiner Bestätigung „Zurückgelegt“.'));
     }
@@ -18651,6 +18695,7 @@ function showPersonalEditor(personId, editPost) {
     const monthlyMetrics = [
       { label: 'Monatsziel', value: euro(row.monthlyTarget || row.pool || 0), kind: 'success' },
       { label: 'Bereits bezahlt', value: euro(row.alreadyPaid || 0), kind: Number(row.alreadyPaid || 0) > 0 ? 'success' : '' },
+      ...(Number(row.poolTopUpReduction || 0) > 0.005 ? [{ label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(row.poolTopUpReduction), hint: 'Cashback und positive Topf-Reste nach Monatsabschluss.' }] : []),
       ...(deferredAmount > 0.005 ? [{ label: 'Für später freigegeben', value: euro(deferredAmount), kind: 'warning' }] : []),
       { label: 'Noch offen', value: euro(remainingThisMonth), kind: remainingThisMonth > 0.005 ? 'warning' : 'success' }
     ];
@@ -19006,6 +19051,7 @@ function showPersonalEditor(personId, editPost) {
       ['Schulden-Pool aktueller Monat', firstRow ? euro(firstRow.pool || firstRow.total || 0) : '0,00 €'],
       ['Schuldenbudget im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.monthlyTarget || 0) : euro(getFixedMonthlyDebtTargetForMonth(snowballConfig.monthlyTargetStartMonth))],
       ['Davon Einkommenszusatz', firstBudgetRow ? euro(firstBudgetRow.incomeLinkedExtra || 0) : '0,00 €'],
+      ['Davon weniger Einkaufs-/Tankgeld einzahlen', firstBudgetRow ? euro(firstBudgetRow.poolTopUpReduction || 0) : '0,00 €'],
       ['Noch geplante Standardraten', firstRow ? euro(firstRow.base || 0) : '0,00 €'],
       ['Zusatz im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.extra || 0) : '0,00 €'],
       ['Neuberechnung', 'jeden Monat automatisch']
@@ -19055,7 +19101,7 @@ function showPersonalEditor(personId, editPost) {
 
     const note = document.createElement('p');
     note.className = 'small muted';
-    note.textContent = `Ab Oktober 2026 bindet die App den festen Schulden-Grundpool. Er beträgt bis Dezember 2026 800 € und ab Januar 2027 835 € pro Monat. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
+    note.textContent = `Ab Oktober 2026 bindet die App den festen Schulden-Grundpool. Er beträgt bis Dezember 2026 800 € und ab Januar 2027 835 € pro Monat. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen sowie die nach Monatsabschluss geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Cashback zählt im Topf-Rest mit. Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
     card.appendChild(note);
     return card;
   }
@@ -19093,6 +19139,7 @@ function showPersonalEditor(personId, editPost) {
     card.appendChild(createSummaryMetrics([
       { label: 'Fester Grundpool', value: euro(row.fixedMonthlyTarget != null ? row.fixedMonthlyTarget : row.monthlyTarget), kind: 'success' },
       { label: 'Zusatz aus Einkommen', value: euro(row.incomeLinkedExtra || 0), hint: `Jeweils nur der Betrag über den Schwellen (${getIncomeLinkedDebtExtraRuleSummary()}); getrennt von Standardraten.` },
+      { label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(row.poolTopUpReduction || 0), hint: 'Erst nach Monatsabschluss; Cashback und positive Topf-Reste sind enthalten.' },
       { label: 'Schuldenbudget gesamt', value: euro(row.monthlyTarget), kind: 'success' },
       { label: 'Standardraten geplant', value: euro(row.base || 0) },
       { label: 'Zusätzlich vorgeschlagen', value: euro(row.extra || 0), kind: Number(row.extra || 0) > 0 ? 'warning' : '' },
@@ -19424,6 +19471,7 @@ function showPersonalEditor(personId, editPost) {
     head.appendChild(createUiEl('h3', '', 'Zusatztilgung aus höherem Einkommen'));
     card.appendChild(head);
     card.appendChild(createUiEl('p', 'small muted', `Der Monatsnetto-Betrag jeder Person oberhalb ihrer persönlichen Schwelle erhöht das Schuldenbudget zusätzlich zum festen Grundpool von ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Die Zusatzbeträge folgen der bestehenden Tilgungsreihenfolge. Aktive Regel: ${getIncomeLinkedDebtExtraRuleSummary()}.`));
+    card.appendChild(createUiEl('p', 'small muted', 'Nach Monatsabschluss wird auch die tatsächliche Verringerung der Einkaufs- und Tankgeld-Aufstockung zusätzlich gebunden. Der übertragene Rest enthält eingetragene Cashback-Gutschriften. Die Summe folgt der bestehenden Tilgungsreihenfolge zur kleinsten zulässigen Schuld.'));
 
     const rules = getIncomeLinkedDebtExtraRules();
     const rulesList = document.createElement('div');
@@ -19599,6 +19647,7 @@ function showPersonalEditor(personId, editPost) {
       budgetSummary.appendChild(createSummaryMetrics([
         { label: 'Fester Grundpool', value: euro(debtBudgetRow.fixedMonthlyTarget != null ? debtBudgetRow.fixedMonthlyTarget : debtBudgetRow.monthlyTarget), kind: 'success' },
         { label: 'Zusatz aus Einkommen', value: euro(debtBudgetRow.incomeLinkedExtra || 0) },
+        { label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(debtBudgetRow.poolTopUpReduction || 0) },
         { label: 'Standardraten geplant', value: euro(debtBudgetRow.base || 0) },
         { label: 'Sondertilgung vorgeschlagen', value: euro(debtBudgetRow.extra || 0), kind: Number(debtBudgetRow.extra || 0) > 0 ? 'warning' : '' },
         { label: 'Noch nicht verplant', value: euro(debtBudgetRow.unallocatedBudget || 0) }

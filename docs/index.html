@@ -1,8 +1,8 @@
 <!--
-  Haushaltsplaner Version 3.52
+  Haushaltsplaner Version 3.53
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
-<!-- Aktualisierung Version&nbsp;3.52: Cashback- und Konto-Gutschriften lassen sich als separate Einzahlungen erfassen. Sie werden nach den 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt und erhöhen den verfügbaren Kontorest, ohne Einkäufe oder Tankbelege zu verändern. -->
+<!-- Aktualisierung Version&nbsp;3.53: Nach Monatsabschluss wird die tatsächliche Verringerung der Einkaufs- und Tankgeld-Aufstockung zusätzlich zum festen Schuldenbudget und zum Einkommenszusatz gebunden. Cashback zählt als Topf-Rest und erhöht die Sondertilgung für die kleinste zulässige Schuld. -->
 <!-- Aktualisierung Version&nbsp;3.51: Der feste Schulden-Grundpool beträgt bis Dezember 2026 weiterhin 800 € und steigt ab Januar 2027 dauerhaft auf 835 €. Die zusätzlichen 35 € werden nach den unveränderten Standardraten als Sondertilgung an die kleinste zulässige offene Schuld verteilt. -->
 <!-- Aktualisierung Version&nbsp;3.49: Ab Januar 2027 geht die Sondertilgung an die kleinste offene Schuld, die Zusatz- oder Teilzahlungen erlaubt. Frühere Monate behalten ihre bisherige Zielschuldregel; Vollablösungsvorgaben werden nur bei ausreichendem Betrag berücksichtigt. -->
 <!-- Aktualisierung Version&nbsp;3.50: Nach dem Monatsabschluss wechselt die App direkt in den Folgemonat. Einkaufs- und Tankgeld zeigen Vormerkungen getrennt von abgebuchten Umsätzen sowie einen Kontostandsabgleich. Das App-Logo wird ohne Zuschnitt dargestellt. -->
@@ -181,12 +181,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Privater Haushaltsplaner für Einnahmen, Ausgaben und Schulden.">
     <title>Haushaltsplaner – Benny &amp; Madeleine</title>
-    <link rel="stylesheet" href="style.css?v=3.52">
-    <link rel="manifest" href="manifest.json?v=3.52">
-    <link rel="stylesheet" href="visual-refresh.css?v=3.52">
+    <link rel="stylesheet" href="style.css?v=3.53">
+    <link rel="manifest" href="manifest.json?v=3.53">
+    <link rel="stylesheet" href="visual-refresh.css?v=3.53">
 
-    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.52">
-    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.52">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.53">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.53">
     <meta name="theme-color" content="#173f30">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -257,7 +257,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.52 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.53 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -284,9 +284,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.52</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.53</footer>
       </div>
     </div>
-    <script src="script.js?v=3.52"></script>
+    <script src="script.js?v=3.53"></script>
   </body>
 </html>
