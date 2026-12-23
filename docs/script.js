@@ -1,7 +1,7 @@
-/* * Haushaltsplaner Version 3.51
+/* * Haushaltsplaner Version 3.53
  *
- * Der Schulden-Grundpool steigt ab Januar 2027 von 800 € auf 835 €.
- * Frühere Monate behalten den bisherigen Grundpool.
+ * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
+ * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
  */
 
 (() => {
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.51';
+  const APP_VERSION = '3.53';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -158,6 +158,10 @@
       (state.groceryAdjustments || []).forEach((adjustment) => {
         addKey(adjustment && adjustment.month);
         addFromDate(adjustment && adjustment.date);
+      });
+      (state.budgetPoolCredits || []).forEach((credit) => {
+        addKey(credit && credit.month);
+        addFromDate(credit && credit.date);
       });
       (state.additionalFunds || []).forEach((entry) => addKey(entry && entry.month));
       (state.smokingExpenses || []).forEach((expense) => {
@@ -942,6 +946,7 @@
     groceryExpenses: [],
     groceryAdjustments: [],
     groceryWalletDebits: [],
+    budgetPoolCredits: [],
     accountBalanceChecks: { groceries: {}, fuel: {} },
     selfEmployment: {
       businessName: '',
@@ -1157,6 +1162,7 @@
       + (Array.isArray(obj.taxRefunds) ? obj.taxRefunds.length * 4 : 0)
       + (Array.isArray(obj.groceryExpenses) ? obj.groceryExpenses.length * 2 : 0)
       + (Array.isArray(obj.groceryAdjustments) ? obj.groceryAdjustments.length * 2 : 0)
+      + (Array.isArray(obj.budgetPoolCredits) ? obj.budgetPoolCredits.length * 2 : 0)
       + (Array.isArray(obj.smokingExpenses) ? obj.smokingExpenses.length * 2 : 0)
       + (obj.selfEmployment && Array.isArray(obj.selfEmployment.entries) ? obj.selfEmployment.entries.length * 3 : 0)
       + (obj.selfEmployment && Array.isArray(obj.selfEmployment.recurringExpenses) ? obj.selfEmployment.recurringExpenses.length * 2 : 0)
@@ -1236,6 +1242,7 @@
     if (!Array.isArray(state.taxRefunds)) state.taxRefunds = [];
     if (!Array.isArray(state.groceryExpenses)) state.groceryExpenses = [];
     if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
+    if (!Array.isArray(state.budgetPoolCredits)) state.budgetPoolCredits = [];
     if (!state.accountBalanceChecks || typeof state.accountBalanceChecks !== 'object' || Array.isArray(state.accountBalanceChecks)) {
       state.accountBalanceChecks = { groceries: {}, fuel: {} };
     }
@@ -3705,7 +3712,7 @@
   function buildDebtForecastProjection(startMonth = currentMonth, horizon = 24, options = {}) {
     const map = {};
     Array.from({ length: horizon }, (_, index) => addMonths(startMonth, index)).forEach((month) => {
-      map[month] = { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
+      map[month] = { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, poolTopUpReduction: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
     });
 
     const snowball = buildSnowballPlan(startMonth, horizon, { incomeResolver: options.incomeResolver });
@@ -3723,6 +3730,7 @@
       map[row.month].base += Number(row.base || 0);
       map[row.month].snowballExtra += Math.max(0, Number(row.extra || 0) - deferredAmount);
       map[row.month].dynamicExtra = (Number(map[row.month].dynamicExtra || 0) + Number(row.dynamicExtra || 0));
+      map[row.month].poolTopUpReduction = roundMoney(Number(map[row.month].poolTopUpReduction || 0) + Number(row.poolTopUpReduction || 0));
       map[row.month].dayMoneyTransfer += dayMoneyTransfer;
       map[row.month].creditorPayments += Math.max(0, fixedPool - dayMoneyTransfer);
       if (row.notes) map[row.month].notes.push(row.notes);
@@ -3749,7 +3757,7 @@
 
   function applyDebtProjectionToForecastDetails(details, monthKey, projectionMap) {
     const linkedDebtCosts = getLinkedDebtCostTotalForMonth(monthKey);
-    const projected = projectionMap && projectionMap[monthKey] ? projectionMap[monthKey] : { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
+    const projected = projectionMap && projectionMap[monthKey] ? projectionMap[monthKey] : { planned: 0, base: 0, snowballExtra: 0, dynamicExtra: 0, poolTopUpReduction: 0, dayMoneyTransfer: 0, creditorPayments: 0, notes: [] };
     const debtPlanned = Number(projected.planned || 0);
     const debtAlreadyReserved = Number(details.debtBudgetReserved != null ? details.debtBudgetReserved : linkedDebtCosts);
     const debtAdjustment = debtAlreadyReserved - debtPlanned;
@@ -3764,6 +3772,7 @@
       debtBase: Number(projected.base || 0),
       debtSnowballExtra: Number(projected.snowballExtra || 0),
       debtDynamicExtra: Number(projected.dynamicExtra || 0),
+      debtPoolTopUpReduction: Number(projected.poolTopUpReduction || 0),
       debtDayMoneyTransfer: Number(projected.dayMoneyTransfer || 0),
       debtCreditorPayments: Number(projected.creditorPayments || 0),
       debtNotes: projected.notes || [],
@@ -3826,7 +3835,42 @@
   function getMonthlyDebtBudgetForMonth(monthKey, incomeResolver = null) {
     if (!isMonthKey(monthKey) || monthKey < snowballConfig.monthlyTargetStartMonth) return 0;
     return roundMoney(Math.max(0, getFixedMonthlyDebtTargetForMonth(monthKey)
-      + getIncomeLinkedDebtExtraForMonth(monthKey, incomeResolver)));
+      + getIncomeLinkedDebtExtraForMonth(monthKey, incomeResolver)
+      + getHouseholdPoolTopUpReductionForMonth(monthKey).total));
+  }
+
+  function getHouseholdPoolTopUpReductionForMonth(monthKey) {
+    if (!isMonthKey(monthKey) || monthKey < snowballConfig.incomeLinkedExtraStartMonth) {
+      return { groceries: 0, fuel: 0, total: 0 };
+    }
+
+    // Nach einem Monatsabschluss darf ein positives Kontoguthaben die nächste
+    // Einzahlung senken. Die dadurch frei bleibende Summe wird an den Schuldenpool
+    // gebunden. Cashback ist bereits im geschlossenen Guthaben enthalten. Girokäufe
+    // zählen nicht als Ersparnis: Sie stehen sowohl im Vergleich ohne Übertrag als
+    // auch im tatsächlichen Restbetrag als bereits bezahlter Teil des Einkaufsziels.
+    const grocery = getGroceryTopUpAllocation(monthKey);
+    const fuel = getFuelTopUpAllocation(monthKey);
+    const groceryPaid = Math.max(0, Number(grocery.paid || 0));
+    const groceryPersonalPaid = Math.max(0, Number(grocery.personalPaid || 0));
+    const groceryWithoutCarryover = Math.max(0, Number(grocery.target || 0) - groceryPaid - groceryPersonalPaid);
+    const groceryWithCarryover = Math.max(0, Number(grocery.topUp || 0) - groceryPaid - groceryPersonalPaid);
+    const groceries = grocery.active
+      ? roundMoney(Math.max(0, groceryWithoutCarryover - groceryWithCarryover))
+      : 0;
+
+    const fuelPaid = Math.max(0, Number(fuel.paid || 0));
+    const fuelWithoutCarryover = Math.max(0, Number(fuel.target || 0) - fuelPaid);
+    const fuelWithCarryover = Math.max(0, Number(fuel.topUp || 0) - fuelPaid);
+    const fuelAmount = fuel.active
+      ? roundMoney(Math.max(0, fuelWithoutCarryover - fuelWithCarryover))
+      : 0;
+
+    return {
+      groceries,
+      fuel: fuelAmount,
+      total: roundMoney(groceries + fuelAmount)
+    };
   }
 
   function getFixedMonthlyDebtTargetForMonth(monthKey) {
@@ -3875,6 +3919,7 @@
 
   function getDebtBudgetReservationForMonth(monthKey, options = {}) {
     const linkedDebtCosts = roundMoney(Math.max(0, getLinkedDebtCostTotalForMonth(monthKey)));
+    const householdPoolTopUpReduction = getHouseholdPoolTopUpReductionForMonth(monthKey);
     const hasDebtActivity = (state.debts || []).some((debt) => Number(debt && debt.amountOpen || 0) > 0.005
       || getDebtCompletedMonth(debt) === monthKey
       || getDebtCoveredAmountForMonth(debt, monthKey) > 0.005);
@@ -3898,6 +3943,7 @@
     ));
     return {
       monthlyTarget,
+      householdPoolTopUpReduction,
       linkedDebtCosts,
       requiredDebtPayments,
       deferredAmount,
@@ -4106,6 +4152,7 @@
       let generalDebtSavingsWithdrawal = 0;
       let generalDebtSavingsWithdrawalDebtId = '';
       const incomeLinkedExtra = getIncomeLinkedDebtExtraForMonth(month, options.incomeResolver);
+      const poolTopUpReduction = getHouseholdPoolTopUpReductionForMonth(month).total;
       const monthlyTarget = getMonthlyDebtBudgetForMonth(month, options.incomeResolver);
       const alreadyPaid = i === 0 ? roundMoney(getDebtPaidAmountForMonth(month)) : 0;
       active.forEach((debt) => { debt.rate = getDebtRateForMonth(debt, month); });
@@ -4479,7 +4526,8 @@
         smallPayoffTopUp,
         dynamicExtra: incomeLinkedExtra,
         incomeLinkedExtra,
-        fixedMonthlyTarget: monthlyTarget > 0 ? roundMoney(Math.max(0, monthlyTarget - incomeLinkedExtra)) : 0,
+        poolTopUpReduction,
+        fixedMonthlyTarget: monthlyTarget > 0 ? getFixedMonthlyDebtTargetForMonth(month) : 0,
         alreadyPaid,
         plannedOpen: roundMoney(base + extra),
         total: roundMoney(alreadyPaid + base + extra),
@@ -5236,6 +5284,7 @@
       businessBudgetHasActivity: businessBudget.hasActivity,
       debtBudgetTarget: Number(debtBudget.monthlyTarget || 0),
       debtBudgetReserved: Number(debtBudget.reservedTotal || 0),
+      debtBudgetPoolTopUpReduction: Number(debtBudget.householdPoolTopUpReduction && debtBudget.householdPoolTopUpReduction.total || 0),
       debtBudgetAlreadyInCosts: Number(debtBudget.linkedDebtCosts || 0),
       debtBudgetAdditionalReservation: Number(debtBudget.additionalReservation || 0),
       freeBeforeDebtBudget,
@@ -7860,6 +7909,93 @@
       .reduce((sum, debit) => sum + Number(debit.amount || 0), 0));
   }
 
+  function getBudgetPoolCreditAllocation(total, monthKey = currentMonth) {
+    const groceryStats = getGroceryAverageStats(monthKey, 12);
+    const fuelStats = getTankHouseholdAverageStats(monthKey, 12);
+    const groceryBasis = roundMoney(Number(groceryStats.total || 0)
+      + Number(groceryStats.baseline || 0) * Number(groceryStats.projectedCount || 0));
+    const fuelBasis = roundMoney(Number(fuelStats.totals && fuelStats.totals.net || 0)
+      + Number(fuelStats.projectedNetTotal || 0));
+    const safeGroceryBasis = groceryBasis > 0 ? groceryBasis : Number(getFoodMoneyPlannedTarget(monthKey) || 0);
+    const safeFuelBasis = fuelBasis > 0 ? fuelBasis : Number(fuelStats.avgNet || 0);
+    const weights = [
+      { id: 'groceries', weight: Math.max(0, safeGroceryBasis) },
+      { id: 'fuel', weight: Math.max(0, safeFuelBasis) }
+    ];
+    if (!weights.some((entry) => entry.weight > 0)) {
+      weights[0].weight = 1;
+      weights[1].weight = 1;
+    }
+    const split = splitExactAmount(total, weights);
+    return {
+      groceryAmount: roundMoney(Number(split.groceries || 0)),
+      fuelAmount: roundMoney(Number(split.fuel || 0)),
+      groceryBasis: safeGroceryBasis,
+      fuelBasis: safeFuelBasis
+    };
+  }
+
+  function normalizeBudgetPoolCredit(credit) {
+    if (!credit || typeof credit !== 'object') return null;
+    const total = parseMoneyInput(credit.total || credit.amount || 0);
+    if (!Number.isFinite(total) || !(total > 0)) return null;
+    const date = typeof credit.date === 'string' ? credit.date : '';
+    const month = isMonthKey(credit.month) ? credit.month : getMonthKeyFromDateValue(date, dateToMonthKey(new Date()));
+    const hasSplit = Number.isFinite(Number(credit.groceryAmount)) && Number.isFinite(Number(credit.fuelAmount));
+    const allocation = hasSplit
+      ? {
+        groceryAmount: roundMoney(Math.max(0, Number(credit.groceryAmount || 0))),
+        fuelAmount: roundMoney(Math.max(0, Number(credit.fuelAmount || 0))),
+        groceryBasis: roundMoney(Math.max(0, Number(credit.groceryBasis || 0))),
+        fuelBasis: roundMoney(Math.max(0, Number(credit.fuelBasis || 0)))
+      }
+      : getBudgetPoolCreditAllocation(total, month);
+    if (Math.abs(allocation.groceryAmount + allocation.fuelAmount - total) > 0.005) {
+      Object.assign(allocation, getBudgetPoolCreditAllocation(total, month));
+    }
+    return {
+      id: typeof credit.id === 'string' && credit.id ? credit.id : generateId(),
+      month,
+      date,
+      total: roundMoney(total),
+      groceryAmount: allocation.groceryAmount,
+      fuelAmount: allocation.fuelAmount,
+      groceryBasis: allocation.groceryBasis,
+      fuelBasis: allocation.fuelBasis,
+      note: typeof credit.note === 'string' ? credit.note.trim() : ''
+    };
+  }
+
+  function getBudgetPoolCredits() {
+    if (!Array.isArray(state.budgetPoolCredits)) state.budgetPoolCredits = [];
+    state.budgetPoolCredits = state.budgetPoolCredits
+      .map(normalizeBudgetPoolCredit)
+      .filter(Boolean)
+      .sort((a, b) => String(b.date || b.month).localeCompare(String(a.date || a.month)));
+    return state.budgetPoolCredits;
+  }
+
+  function upsertBudgetPoolCredit(credit) {
+    const normalized = normalizeBudgetPoolCredit(credit);
+    if (!normalized) return null;
+    state.budgetPoolCredits = getBudgetPoolCredits().filter((entry) => entry.id !== normalized.id);
+    state.budgetPoolCredits.push(normalized);
+    getBudgetPoolCredits();
+    return normalized;
+  }
+
+  function deleteBudgetPoolCredit(creditId) {
+    state.budgetPoolCredits = getBudgetPoolCredits().filter((entry) => entry.id !== creditId);
+  }
+
+  function getBudgetPoolCreditTotal(type, monthKey) {
+    if (type !== 'groceries' && type !== 'fuel') return 0;
+    const field = type === 'groceries' ? 'groceryAmount' : 'fuelAmount';
+    return roundMoney(getBudgetPoolCredits()
+      .filter((credit) => credit.month === monthKey)
+      .reduce((sum, credit) => sum + Number(credit[field] || 0), 0));
+  }
+
   function getGroceryAdjustmentTotal(monthKey) {
     return roundMoney(getGroceryAdjustments()
       .filter((adjustment) => adjustment.month === monthKey)
@@ -8799,7 +8935,8 @@
       const month = addMonths(TANK_ROLLING_START_MONTH, index);
       const paid = getFuelTopUpPaidAmount(month);
       const spent = Number(getTankReceiptHouseholdStatsForMonth(month).netCost || 0);
-      balance = roundMoney(balance + paid - spent);
+      const credits = getBudgetPoolCreditTotal('fuel', month);
+      balance = roundMoney(balance + paid + credits - spent);
     }
     return balance;
   }
@@ -8816,7 +8953,8 @@
       }
       const paid = getFuelTopUpPaidAmount(month);
       const spent = Number(getTankReceiptHouseholdStatsForMonth(month).netCost || 0);
-      balance = roundMoney(balance + paid - spent);
+      const credits = getBudgetPoolCreditTotal('fuel', month);
+      balance = roundMoney(balance + paid + credits - spent);
     }
     return balance;
   }
@@ -8883,7 +9021,8 @@
         : calc.balance || 0
     ));
     const paidTopUp = getFuelTopUpPaidAmount(monthKey);
-    const funded = roundMoney(openingBalance + paidTopUp);
+    const cashbackCredits = getBudgetPoolCreditTotal('fuel', monthKey);
+    const funded = roundMoney(openingBalance + paidTopUp + cashbackCredits);
     const spent = roundMoney(Number(receipts.netCost || 0));
     const currentBalance = roundMoney(Math.max(0, funded - spent));
     const shortage = roundMoney(Math.max(0, spent - funded));
@@ -8893,6 +9032,7 @@
       receipts,
       openingBalance,
       paidTopUp,
+      cashbackCredits,
       funded,
       spent,
       currentBalance,
@@ -8905,8 +9045,9 @@
     if (type === 'groceries') {
       const openingBalance = getGroceryRollingBalanceBefore(monthKey);
       const paid = getGroceryMonthPaidTotal(monthKey);
+      const credits = getBudgetPoolCreditTotal('groceries', monthKey);
       const spent = getGroceryMonthSpentTotal(monthKey);
-      return roundMoney(openingBalance + paid - spent);
+      return roundMoney(openingBalance + paid + credits - spent);
     }
     const live = getFuelPoolLiveStatus(monthKey);
     return roundMoney(live.funded - live.spent);
@@ -9035,7 +9176,7 @@
     const monthCount = monthDiff(GROCERY_ROLLING_START_MONTH, monthKey);
     for (let index = 0; index < monthCount; index += 1) {
       const month = addMonths(GROCERY_ROLLING_START_MONTH, index);
-      balance = roundMoney(balance + getGroceryMonthPaidTotal(month) - getGroceryMonthSpentTotal(month));
+      balance = roundMoney(balance + getGroceryMonthPaidTotal(month) + getBudgetPoolCreditTotal('groceries', month) - getGroceryMonthSpentTotal(month));
     }
     return balance;
   }
@@ -9050,7 +9191,7 @@
         balance = 0;
         continue;
       }
-      balance = roundMoney(balance + getGroceryMonthPaidTotal(month) - getGroceryMonthSpentTotal(month));
+      balance = roundMoney(balance + getGroceryMonthPaidTotal(month) + getBudgetPoolCreditTotal('groceries', month) - getGroceryMonthSpentTotal(month));
     }
     return balance;
   }
@@ -11952,6 +12093,7 @@
       ...(totalReserve > 0 ? [['Rücklage', euro(totalReserve)]] : []),
       ...(options.debtBudget ? [
         ['Schuldenbudget insgesamt', euro(options.debtBudget.monthlyTarget || 0)],
+        ['Weniger Einkaufs-/Tankgeld einzahlen', euro(options.debtBudget.householdPoolTopUpReduction && options.debtBudget.householdPoolTopUpReduction.total || 0)],
         ['Davon Raten bereits eingeplant', euro(options.debtBudget.linkedDebtCosts || 0)],
         ['Zusätzlich für Schuldentilgung eingeplant', euro(options.debtBudget.additionalReservation || 0)],
         ['Sicher frei nach Tilgung', euro(options.safeFree || 0)]
@@ -12182,6 +12324,7 @@
       const debtStrip = div('buffer-strip debt-budget-strip');
       debtStrip.appendChild(createBufferItem('S', 'Schulden-Pool im verfügbaren Betrag', euro(debtBudgetSummary.reservedTotal)));
       debtStrip.appendChild(createBufferItem('✓', 'Davon schon in persönlichen/gemeinsamen Kosten', euro(debtBudgetSummary.linkedDebtCosts)));
+      debtStrip.appendChild(createBufferItem('E', 'Weniger Einkaufs-/Tankgeld einzahlen', euro(debtBudgetSummary.householdPoolTopUpReduction && debtBudgetSummary.householdPoolTopUpReduction.total || 0)));
       debtStrip.appendChild(createBufferItem('+', 'Zusätzlich für Schulden gebunden', euro(debtBudgetSummary.additionalReservation)));
       debtStrip.appendChild(createBufferItem('T', 'Diesen Monat aufs Tagesgeld', euro(debtBudgetSummary.dayMoneyTransfer)));
       const debtChip = div('buffer-status-chip success', 'Bleibt vollständig für Schulden');
@@ -12567,17 +12710,19 @@
     const groceryOpeningBalance = monthKey >= GROCERY_ROLLING_START_MONTH
       ? getGroceryRollingBalanceBefore(monthKey)
       : 0;
-    const groceryAvailable = roundMoney(groceryOpeningBalance + groceryPaid - groceryPoolSpent);
+    const groceryCashback = getBudgetPoolCreditTotal('groceries', monthKey);
+    const groceryAvailable = roundMoney(groceryOpeningBalance + groceryPaid + groceryCashback - groceryPoolSpent);
     const fuelAvailable = roundMoney(fuel.shortage > 0 ? -fuel.shortage : fuel.currentBalance);
     const totalAvailable = roundMoney(fuelAvailable + groceryAvailable);
 
     const metrics = createSummaryMetrics([
       {
-        label: 'Tankgeld eingezahlt',
+        label: 'Tanktopf gedeckt',
         value: euro(fuel.funded),
-        hint: fuel.openingBalance > 0 ? `${euro(fuel.openingBalance)} Übertrag + ${euro(fuel.paidTopUp)} bezahlt` : 'bezahlte Einzahlungen',
+        hint: `${euro(fuel.openingBalance)} Übertrag + ${euro(fuel.paidTopUp)} bezahlt + ${euro(fuel.cashbackCredits)} Cashback`,
         kind: fuel.funded > 0 ? 'success' : 'warning'
       },
+      { label: 'Tankgeld-Cashback', value: euro(fuel.cashbackCredits), hint: 'separat gutgeschrieben' },
       { label: 'Getankt', value: euro(fuel.spent), hint: `${fuel.receipts.receiptCount} Tankbelege erfasst` },
       {
         label: fuel.shortage > 0 ? 'Tankgeld fehlt' : 'Tankgeld verfügbar',
@@ -12591,6 +12736,7 @@
         hint: groceryPlan.active ? `${euro(groceryPlan.topUp)} geplant` : 'Monatsziel noch nicht aktiv',
         kind: groceryPaid > 0 ? 'success' : 'warning'
       },
+      { label: 'Einkaufsgeld-Cashback', value: euro(groceryCashback), hint: 'separat gutgeschrieben' },
       ...(monthKey >= GROCERY_ROLLING_START_MONTH
         ? [{ label: 'Rest Einkaufsgeld Vormonat', value: euro(groceryOpeningBalance), hint: 'centgenau übernommen' }]
         : []),
@@ -12599,7 +12745,7 @@
       {
         label: groceryAvailable < 0 ? 'Einkaufsgeld fehlt' : 'Einkaufsgeld verfügbar',
         value: euro(Math.abs(groceryAvailable)),
-        hint: groceryAvailable < 0 ? 'Ausgaben übersteigen Übertrag und Einzahlungen' : 'Übertrag + Einzahlungen − Einkäufe',
+        hint: groceryAvailable < 0 ? 'Ausgaben übersteigen Übertrag, Einzahlungen und Cashback' : 'Übertrag + Einzahlungen + Cashback − Einkäufe',
         kind: groceryAvailable < 0 ? 'danger' : 'success'
       },
       {
@@ -13147,20 +13293,20 @@
     const projectionMap = buildDebtForecastProjection(currentMonth, forecastHorizon, { incomeResolver });
     const debtInfo = document.createElement('div');
     debtInfo.className = 'notice success';
-    debtInfo.textContent = `Der feste Schulden-Grundpool beträgt im aktuellen Planmonat ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Bis Dezember 2026 waren es 800 €; ab Januar 2027 sind es 835 €. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen zusätzlich für Sondertilgungen eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
+    debtInfo.textContent = `Der feste Schulden-Grundpool beträgt im aktuellen Planmonat ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Bis Dezember 2026 waren es 800 €; ab Januar 2027 sind es 835 €. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen und die nach Monatsabschluss tatsächlich geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Cashback zählt im Einkaufs-/Tankgeld-Rest mit. Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
     card.appendChild(debtInfo);
     card.appendChild(renderForecastTimelineCard(months, hasScenario, projectionMap));
 
     const table = document.createElement('table');
     table.className = 'list-table';
-    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>TR-Rücklage</th><th>Schulden-Pool</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Monat</th><th>Privates Netto</th><th>Übertrag</th><th>Gemeinsame Kosten</th><th>Persönliche Ausgaben</th><th>TR-Rücklage</th><th>Schulden-Pool</th><th>Einkaufs-/Tankgeld weniger eingezahlt</th><th>davon zusätzlich vorgeschlagen</th><th>davon Schulden-Rücklage Tagesgeld</th><th>Sonstige bezahlt</th><th>Sonstige offen</th><th>Insgesamt verfügbar</th></tr></thead>';
     const tbody = document.createElement('tbody');
     months.forEach(({ key, label }) => {
       const rawDetails = hasScenario ? computeMonthDetailsWithScenario(key) : computeMonthDetails(key);
       const details = applyDebtProjectionToForecastDetails(rawDetails, key, projectionMap);
       const free = details.free;
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonalExpenses || 0)}</td><td>${euro(details.reserveTotal || 0)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
+      tr.innerHTML = `<td>${label}</td><td>${euro(details.totalIncome)}</td><td>${euro(details.carryoverIn || 0)}</td><td>${euro(details.totalCommonRounded)}</td><td>${euro(details.totalPersonalExpenses || 0)}</td><td>${euro(details.reserveTotal || 0)}</td><td title="Bisher in Fixkosten verknüpft: ${euro(details.linkedDebtCosts)}">${euro(details.debtPlanned)}</td><td>${euro(details.debtPoolTopUpReduction || 0)}</td><td>${euro(details.debtSnowballExtra)}</td><td>${euro(details.debtDayMoneyTransfer || 0)}</td><td>${euro(details.miscPaid)}</td><td>${euro(Number(details.miscOpen || 0))}</td><td><span class="pill ${free < 0 ? 'danger' : 'success'}">${euro(free)}</span></td>`;
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -16089,6 +16235,166 @@ function showPersonalEditor(personId, editPost) {
     ]);
   }
 
+  function showBudgetPoolCreditEditor(credit = null) {
+    const isNew = !credit;
+    const today = new Date();
+    const todayValue = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    const item = credit || { id: generateId(), month: currentMonth, date: todayValue, total: 0, note: '' };
+    const content = document.createElement('div');
+    content.className = 'modal-form';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    dateInput.value = item.date || todayValue;
+    const amountInput = document.createElement('input');
+    amountInput.type = 'text';
+    amountInput.inputMode = 'decimal';
+    amountInput.value = item.total ? formatNumberInput(item.total) : '';
+    amountInput.placeholder = 'z. B. 16,44';
+    row.appendChild(createLabelInput('Auszahlung aufs Einkaufs-/Tankgeldkonto', amountInput));
+    row.appendChild(createLabelInput('Datum der Auszahlung', dateInput));
+    content.appendChild(row);
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.value = item.note || '';
+    noteInput.placeholder = 'z. B. Cashback';
+    content.appendChild(createLabelInput('Notiz', noteInput));
+    const allocationPreview = createUiEl('div', 'info-box', 'Der Betrag wird nach den letzten 12 Monaten Ausgaben auf Einkaufsgeld und Tankgeld verteilt.');
+    const updateAllocationPreview = () => {
+      const amount = parseMoneyInput(amountInput.value || 0);
+      if (!Number.isFinite(amount) || !(amount > 0)) {
+        allocationPreview.textContent = 'Der Betrag wird nach den letzten 12 Monaten Ausgaben auf Einkaufsgeld und Tankgeld verteilt.';
+        return;
+      }
+      const bookingMonth = getMonthKeyFromDateValue(dateInput.value, item.month || currentMonth);
+      const allocation = getBudgetPoolCreditAllocation(amount, bookingMonth);
+      allocationPreview.innerHTML = `<strong>Automatische Aufteilung für ${formatMonthLabel(bookingMonth)}:</strong> ${euro(allocation.groceryAmount)} Einkaufsgeld + ${euro(allocation.fuelAmount)} Tankgeld. Grundlage: ${euro(allocation.groceryBasis)} Einkaufsausgaben und ${euro(allocation.fuelBasis)} Tankausgaben in der 12-Monats-Betrachtung.`;
+    };
+    amountInput.addEventListener('input', updateAllocationPreview);
+    dateInput.addEventListener('change', updateAllocationPreview);
+    updateAllocationPreview();
+    content.appendChild(allocationPreview);
+    content.appendChild(createUiEl('p', 'small muted', 'Die Gutschrift zählt weder als Einkauf noch als Tankbon. Sie erhöht den jeweiligen Kontorest. Die geplante Monatsaufstockung bleibt bis zum Monatsabschluss unverändert; danach wird das Guthaben im Folgemonat berücksichtigt.'));
+
+    showModal(isNew ? 'Cashback/Gutschrift erfassen' : 'Cashback/Gutschrift ändern', content, [
+      { label: 'Abbrechen', className: 'secondary', onClick: (close) => close() },
+      {
+        label: isNew ? 'Gutschrift eintragen' : 'Änderungen speichern',
+        className: 'primary',
+        onClick: (close) => {
+          const amount = parseMoneyInput(amountInput.value);
+          if (!dateInput.value) return alert('Bitte ein Auszahlungsdatum eintragen.');
+          if (!Number.isFinite(amount) || !(amount > 0)) return alert('Bitte einen Betrag größer als 0 eintragen.');
+          const dateUnchanged = !isNew && dateInput.value === item.date;
+          const month = dateUnchanged
+            ? item.month
+            : getBookingMonthForNewEntry(dateInput.value, currentMonth);
+          const duplicate = getBudgetPoolCredits().find((entry) => entry.id !== item.id
+            && entry.date === dateInput.value
+            && Math.abs(Number(entry.total || 0) - amount) < 0.005);
+          if (duplicate && !confirm('Möglicher Doppeleintrag: Eine Cashback-Gutschrift über ' + euro(duplicate.total) + ' vom ' + formatSelfEmploymentDate(duplicate.date) + ' ist bereits erfasst. Trotzdem hinzufügen?')) return;
+          const allocation = getBudgetPoolCreditAllocation(amount, month);
+          const saved = upsertBudgetPoolCredit({
+            id: item.id,
+            month,
+            date: dateInput.value,
+            total: amount,
+            ...allocation,
+            note: noteInput.value.trim() || 'Cashback'
+          });
+          if (!saved) return alert('Die Gutschrift konnte nicht gespeichert werden.');
+          addChangeLog('Einkaufs-/Tankgeld', (isNew ? 'Cashback/Gutschrift erfasst' : 'Cashback/Gutschrift geändert')
+            + `: ${euro(saved.total)} · Einkauf ${euro(saved.groceryAmount)} · Tanken ${euro(saved.fuelAmount)}.`, saved.month);
+          const affectedMonths = new Set([saved.month]);
+          if (!isNew && item.month) affectedMonths.add(item.month);
+          affectedMonths.forEach((affectedMonth) => {
+            const startMonth = nextMonth(affectedMonth);
+            syncGroceryTopUpExpense(startMonth, { silent: true });
+            syncFutureGroceryTopUps(startMonth);
+            syncFuelTopUpExpenses(startMonth, { silent: true });
+          });
+          saveState();
+          close();
+          render();
+        }
+      }
+    ]);
+  }
+
+  function renderBudgetPoolCredits(parent, type) {
+    if (!parent || (type !== 'groceries' && type !== 'fuel')) return;
+    const category = type === 'groceries' ? 'Einkaufsgeld' : 'Tankgeld';
+    const categoryAmount = getBudgetPoolCreditTotal(type, currentMonth);
+    const card = document.createElement('div');
+    card.className = 'card';
+    const header = document.createElement('div');
+    header.className = 'row';
+    const title = createUiEl('h3', '', 'Cashback und Gutschriften');
+    title.style.flex = '1 1 auto';
+    const addButton = document.createElement('button');
+    addButton.type = 'button';
+    addButton.className = 'secondary';
+    addButton.textContent = '+ Cashback/Gutschrift erfassen';
+    addButton.addEventListener('click', () => showBudgetPoolCreditEditor());
+    header.appendChild(title);
+    header.appendChild(addButton);
+    card.appendChild(header);
+    card.appendChild(createUiEl('p', 'small muted', 'Erfasst eine tatsächliche Auszahlung auf das gemeinsame Einkaufs-/Tankgeldkonto. Die App teilt sie nach den letzten 12 Monaten Ausgaben auf beide Töpfe auf. Sie wird nicht als Einkauf oder Tankbon gezählt.'));
+    card.appendChild(createSummaryMetrics([
+      { label: `${category} gutgeschrieben · ${formatMonthLabel(currentMonth)}`, value: euro(categoryAmount), kind: categoryAmount > 0 ? 'success' : '' },
+      { label: 'Aufteilung', value: 'nach 12-Monats-Kosten', hint: 'centgenau aufgeteilt' }
+    ]));
+    const entries = getBudgetPoolCredits();
+    if (!entries.length) {
+      card.appendChild(createUiEl('p', 'small muted', 'Noch keine Cashback-Auszahlungen oder anderen Gutschriften erfasst.'));
+    } else {
+      const table = document.createElement('table');
+      table.className = 'list-table compact-table';
+      table.innerHTML = '<thead><tr><th>Datum / Monat</th><th>Gesamt</th><th>Einkauf</th><th>Tanken</th><th>Aktion</th></tr></thead>';
+      const body = document.createElement('tbody');
+      entries.forEach((entry) => {
+        const row = document.createElement('tr');
+        const dateCell = document.createElement('td');
+        dateCell.textContent = `${entry.date ? formatSelfEmploymentDate(entry.date) : ''}${entry.date ? ' · ' : ''}${formatMonthLabel(entry.month)}`;
+        row.appendChild(dateCell);
+        const totalCell = document.createElement('td');
+        totalCell.textContent = `${entry.note || 'Cashback'} · ${euro(entry.total)}`;
+        row.appendChild(totalCell);
+        row.appendChild(createUiEl('td', '', euro(entry.groceryAmount)));
+        row.appendChild(createUiEl('td', '', euro(entry.fuelAmount)));
+        const actionCell = document.createElement('td');
+        const editButton = document.createElement('button');
+        editButton.type = 'button';
+        editButton.className = 'secondary compact';
+        editButton.textContent = 'Ändern';
+        editButton.addEventListener('click', () => showBudgetPoolCreditEditor(entry));
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'danger compact';
+        deleteButton.textContent = 'Löschen';
+        deleteButton.addEventListener('click', () => {
+          if (!confirm(`Cashback-Gutschrift über ${euro(entry.total)} löschen?`)) return;
+          deleteBudgetPoolCredit(entry.id);
+          addChangeLog('Einkaufs-/Tankgeld', `Cashback/Gutschrift gelöscht: ${euro(entry.total)}.`, entry.month);
+          const startMonth = nextMonth(entry.month);
+          syncGroceryTopUpExpense(startMonth, { silent: true });
+          syncFutureGroceryTopUps(startMonth);
+          syncFuelTopUpExpenses(startMonth, { silent: true });
+          saveState();
+          render();
+        });
+        actionCell.appendChild(editButton);
+        actionCell.appendChild(deleteButton);
+        row.appendChild(actionCell);
+        body.appendChild(row);
+      });
+      table.appendChild(body);
+      card.appendChild(table);
+    }
+    parent.appendChild(card);
+  }
+
   function renderGroceryTopUpCard(parent) {
     normalizeBudgetTopUpsConfig();
     const calc = getGroceryTopUpAllocation(currentMonth);
@@ -16118,7 +16424,8 @@ function showPersonalEditor(personId, editPost) {
     const walletDebitTotal = getGroceryWalletDebitTotal(currentMonth);
     const rollingBalanceEnabled = currentMonth >= GROCERY_ROLLING_START_MONTH;
     const openingBalance = rollingBalanceEnabled ? getGroceryRollingBalanceBefore(currentMonth) : 0;
-    const availableTotal = roundMoney(openingBalance + paidTotal - poolSpentTotal - walletDebitTotal);
+    const cashbackCreditTotal = getBudgetPoolCreditTotal('groceries', currentMonth);
+    const availableTotal = roundMoney(openingBalance + paidTotal + cashbackCreditTotal - poolSpentTotal - walletDebitTotal);
     const groceryAverage = getGroceryAverageStats(currentMonth, 12);
     const basisText = manualTarget != null
       ? `Manuell für ${formatMonthLabel(currentMonth)}`
@@ -16206,7 +16513,8 @@ function showPersonalEditor(personId, editPost) {
     remainingCard.appendChild(createSummaryMetrics(rollingBalanceEnabled ? [
       { label: 'Rest Vormonat', value: euro(openingBalance), kind: openingBalance < 0 ? 'danger' : '' },
       { label: 'Aufs Konto eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
-      { label: 'Vom Konto abgebucht', value: euro(Math.max(0, poolSpentTotal - poolPendingTotal)), kind: poolSpentTotal > openingBalance + paidTotal ? 'danger' : '' },
+      ...(cashbackCreditTotal > 0 ? [{ label: 'Cashback/Gutschrift', value: euro(cashbackCreditTotal), hint: 'separat gutgeschrieben', kind: 'success' }] : []),
+      { label: 'Vom Konto abgebucht', value: euro(Math.max(0, poolSpentTotal - poolPendingTotal)), kind: poolSpentTotal > openingBalance + paidTotal + cashbackCreditTotal ? 'danger' : '' },
       ...(poolPendingTotal > 0 ? [{ label: 'Vorgemerkt', value: euro(poolPendingTotal), hint: 'im verfügbaren Rest bereits berücksichtigt' }] : []),
       ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
       ...(adjustmentTotal > 0 ? [{ label: 'Ausgleich abgezogen', value: euro(adjustmentTotal), hint: 'nicht einkaufsgeldrelevante Käufe' }] : []),
@@ -16214,6 +16522,7 @@ function showPersonalEditor(personId, editPost) {
       { label: availableTotal >= 0 ? 'Jetzt verfügbar' : 'Fehlbetrag', value: euro(Math.abs(availableTotal)), kind: availableTotal < 0 ? 'danger' : 'success' }
     ] : [
       { label: 'Eingezahlt', value: euro(paidTotal), kind: paidTotal > 0 ? 'success' : 'warning' },
+      ...(cashbackCreditTotal > 0 ? [{ label: 'Cashback/Gutschrift', value: euro(cashbackCreditTotal), hint: 'separat gutgeschrieben', kind: 'success' }] : []),
       { label: 'Vom Konto abgebucht', value: euro(Math.max(0, poolSpentTotal - poolPendingTotal)), kind: poolSpentTotal > paidTotal ? 'danger' : '' },
       ...(poolPendingTotal > 0 ? [{ label: 'Vorgemerkt', value: euro(poolPendingTotal), hint: 'im verfügbaren Rest bereits berücksichtigt' }] : []),
       ...(walletDebitTotal > 0 ? [{ label: 'Sonstige Kontoabbuchungen', value: euro(walletDebitTotal), hint: 'vom Einkaufsgeldkonto; ohne Einfluss auf den Lebensmittelschnitt' }] : []),
@@ -16461,6 +16770,7 @@ function showPersonalEditor(personId, editPost) {
     grocerySection.appendChild(card);
 
     renderGroceryTopUpCard(grocerySection);
+    renderBudgetPoolCredits(grocerySection, 'groceries');
     renderHouseholdPoolBalanceCheck(grocerySection, 'groceries');
   }
 
@@ -17644,7 +17954,7 @@ function showPersonalEditor(personId, editPost) {
     const info = document.createElement('div');
     info.className = 'info-box';
     if (calc.active) {
-      info.innerHTML = `<strong>Verfügbar:</strong> ${euro(live.openingBalance)} Rest vom Vormonat + ${euro(live.paidTopUp)} eingezahlt − ${euro(live.spent)} ausgegeben = <strong>${euro(live.currentBalance)} noch im Tanktopf</strong>.${live.shortage > 0 ? ` Es fehlen aktuell ${euro(live.shortage)}.` : ''}${live.pendingTopUp > 0 ? `<br><span class="muted">Von der geplanten Aufstockung sind noch ${euro(live.pendingTopUp)} offen.</span>` : ''}`;
+      info.innerHTML = `<strong>Verfügbar:</strong> ${euro(live.openingBalance)} Rest vom Vormonat + ${euro(live.paidTopUp)} eingezahlt + ${euro(live.cashbackCredits)} Cashback − ${euro(live.spent)} ausgegeben = <strong>${euro(live.currentBalance)} noch im Tanktopf</strong>.${live.shortage > 0 ? ` Es fehlen aktuell ${euro(live.shortage)}.` : ''}${live.pendingTopUp > 0 ? `<br><span class="muted">Von der geplanten Aufstockung sind noch ${euro(live.pendingTopUp)} offen.</span>` : ''}`;
     } else {
       info.innerHTML = '<strong>Noch nicht aktiv:</strong> Die Rest-Aufstockung beginnt ab Juli 2026.';
     }
@@ -17888,6 +18198,7 @@ function showPersonalEditor(personId, editPost) {
     settingsDetails.appendChild(householdTankInfo);
 
     renderFuelTopUpCard(card);
+    renderBudgetPoolCredits(card, 'fuel');
     renderHouseholdPoolBalanceCheck(card, 'fuel');
 
     const tankSyncInfo = document.createElement('div');
@@ -18375,7 +18686,7 @@ function showPersonalEditor(personId, editPost) {
     head.appendChild(createUiEl('span', openAmount > 0.005 ? 'pill warning' : 'pill success', openAmount > 0.005 ? `${euro(openAmount)} zu bearbeiten` : 'Monatsziel erledigt'));
     card.appendChild(head);
     const fixedMonthlyPool = getFixedMonthlyDebtTargetForMonth(monthKey);
-    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt in diesem Monat ${euro(fixedMonthlyPool)}. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich als Sondertilgungsbudget berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}).`));
+    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt in diesem Monat ${euro(fixedMonthlyPool)}. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 kommen Monatsnetto oberhalb der persönlichen Schwellen und die nach Monatsabschluss geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich dazu (${getIncomeLinkedDebtExtraRuleSummary()}).`));
     if (monthKey === snowballConfig.monthlyTargetStartMonth) {
       card.appendChild(createUiEl('div', 'notice info', 'Neustart des Schuldenplans: Geplante, aber nicht wirklich zurückgelegte Beträge aus September werden nicht übernommen. Ab Oktober zählt eine Schulden-Rücklage erst nach deiner Bestätigung „Zurückgelegt“.'));
     }
@@ -18384,6 +18695,7 @@ function showPersonalEditor(personId, editPost) {
     const monthlyMetrics = [
       { label: 'Monatsziel', value: euro(row.monthlyTarget || row.pool || 0), kind: 'success' },
       { label: 'Bereits bezahlt', value: euro(row.alreadyPaid || 0), kind: Number(row.alreadyPaid || 0) > 0 ? 'success' : '' },
+      ...(Number(row.poolTopUpReduction || 0) > 0.005 ? [{ label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(row.poolTopUpReduction), hint: 'Cashback und positive Topf-Reste nach Monatsabschluss.' }] : []),
       ...(deferredAmount > 0.005 ? [{ label: 'Für später freigegeben', value: euro(deferredAmount), kind: 'warning' }] : []),
       { label: 'Noch offen', value: euro(remainingThisMonth), kind: remainingThisMonth > 0.005 ? 'warning' : 'success' }
     ];
@@ -18739,6 +19051,7 @@ function showPersonalEditor(personId, editPost) {
       ['Schulden-Pool aktueller Monat', firstRow ? euro(firstRow.pool || firstRow.total || 0) : '0,00 €'],
       ['Schuldenbudget im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.monthlyTarget || 0) : euro(getFixedMonthlyDebtTargetForMonth(snowballConfig.monthlyTargetStartMonth))],
       ['Davon Einkommenszusatz', firstBudgetRow ? euro(firstBudgetRow.incomeLinkedExtra || 0) : '0,00 €'],
+      ['Davon weniger Einkaufs-/Tankgeld einzahlen', firstBudgetRow ? euro(firstBudgetRow.poolTopUpReduction || 0) : '0,00 €'],
       ['Noch geplante Standardraten', firstRow ? euro(firstRow.base || 0) : '0,00 €'],
       ['Zusatz im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.extra || 0) : '0,00 €'],
       ['Neuberechnung', 'jeden Monat automatisch']
@@ -18788,7 +19101,7 @@ function showPersonalEditor(personId, editPost) {
 
     const note = document.createElement('p');
     note.className = 'small muted';
-    note.textContent = `Ab Oktober 2026 bindet die App den festen Schulden-Grundpool. Er beträgt bis Dezember 2026 800 € und ab Januar 2027 835 € pro Monat. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
+    note.textContent = `Ab Oktober 2026 bindet die App den festen Schulden-Grundpool. Er beträgt bis Dezember 2026 800 € und ab Januar 2027 835 € pro Monat. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen sowie die nach Monatsabschluss geringere Einkaufs-/Tankgeld-Aufstockung zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Cashback zählt im Topf-Rest mit. Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
     card.appendChild(note);
     return card;
   }
@@ -18826,6 +19139,7 @@ function showPersonalEditor(personId, editPost) {
     card.appendChild(createSummaryMetrics([
       { label: 'Fester Grundpool', value: euro(row.fixedMonthlyTarget != null ? row.fixedMonthlyTarget : row.monthlyTarget), kind: 'success' },
       { label: 'Zusatz aus Einkommen', value: euro(row.incomeLinkedExtra || 0), hint: `Jeweils nur der Betrag über den Schwellen (${getIncomeLinkedDebtExtraRuleSummary()}); getrennt von Standardraten.` },
+      { label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(row.poolTopUpReduction || 0), hint: 'Erst nach Monatsabschluss; Cashback und positive Topf-Reste sind enthalten.' },
       { label: 'Schuldenbudget gesamt', value: euro(row.monthlyTarget), kind: 'success' },
       { label: 'Standardraten geplant', value: euro(row.base || 0) },
       { label: 'Zusätzlich vorgeschlagen', value: euro(row.extra || 0), kind: Number(row.extra || 0) > 0 ? 'warning' : '' },
@@ -19157,6 +19471,7 @@ function showPersonalEditor(personId, editPost) {
     head.appendChild(createUiEl('h3', '', 'Zusatztilgung aus höherem Einkommen'));
     card.appendChild(head);
     card.appendChild(createUiEl('p', 'small muted', `Der Monatsnetto-Betrag jeder Person oberhalb ihrer persönlichen Schwelle erhöht das Schuldenbudget zusätzlich zum festen Grundpool von ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Die Zusatzbeträge folgen der bestehenden Tilgungsreihenfolge. Aktive Regel: ${getIncomeLinkedDebtExtraRuleSummary()}.`));
+    card.appendChild(createUiEl('p', 'small muted', 'Nach Monatsabschluss wird auch die tatsächliche Verringerung der Einkaufs- und Tankgeld-Aufstockung zusätzlich gebunden. Der übertragene Rest enthält eingetragene Cashback-Gutschriften. Die Summe folgt der bestehenden Tilgungsreihenfolge zur kleinsten zulässigen Schuld.'));
 
     const rules = getIncomeLinkedDebtExtraRules();
     const rulesList = document.createElement('div');
@@ -19332,6 +19647,7 @@ function showPersonalEditor(personId, editPost) {
       budgetSummary.appendChild(createSummaryMetrics([
         { label: 'Fester Grundpool', value: euro(debtBudgetRow.fixedMonthlyTarget != null ? debtBudgetRow.fixedMonthlyTarget : debtBudgetRow.monthlyTarget), kind: 'success' },
         { label: 'Zusatz aus Einkommen', value: euro(debtBudgetRow.incomeLinkedExtra || 0) },
+        { label: 'Weniger Einkaufs-/Tankgeld einzahlen', value: euro(debtBudgetRow.poolTopUpReduction || 0) },
         { label: 'Standardraten geplant', value: euro(debtBudgetRow.base || 0) },
         { label: 'Sondertilgung vorgeschlagen', value: euro(debtBudgetRow.extra || 0), kind: Number(debtBudgetRow.extra || 0) > 0 ? 'warning' : '' },
         { label: 'Noch nicht verplant', value: euro(debtBudgetRow.unallocatedBudget || 0) }
@@ -22908,6 +23224,7 @@ function createPotsCard() {
             if (!Array.isArray(state.taxRefunds)) state.taxRefunds = [];
             if (!Array.isArray(state.groceryExpenses)) state.groceryExpenses = [];
             if (!Array.isArray(state.groceryAdjustments)) state.groceryAdjustments = [];
+            if (!Array.isArray(state.budgetPoolCredits)) state.budgetPoolCredits = [];
             if (!Array.isArray(state.smokingExpenses)) state.smokingExpenses = [];
             if (!Array.isArray(state.contracts)) state.contracts = [];
             if (!Array.isArray(state.contractSuggestionDismissals)) state.contractSuggestionDismissals = [];
@@ -22918,6 +23235,7 @@ function createPotsCard() {
           });
           runImportStep('Steuererstattung', () => normalizeAllTaxRefunds());
           runImportStep('Einkaufsgeld', () => normalizeGroceryExpenses());
+          runImportStep('Cashback Einkaufs- und Tankgeld', () => getBudgetPoolCredits());
           runImportStep('Selbständigkeit', () => normalizeSelfEmployment());
           runImportStep('Tankdaten', () => normalizeTankClosedMonths());
           runImportStep('Aufstockungen', () => normalizeBudgetTopUpsConfig());
