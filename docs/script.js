@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.55
+/* * Haushaltsplaner Version 3.56
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.55';
+  const APP_VERSION = '3.56';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -12091,9 +12091,10 @@
       ...(totalReserve > 0 ? [['Rücklage', euro(totalReserve)]] : []),
       ...(options.debtBudget ? [
         ['Schuldenbudget insgesamt', euro(options.debtBudget.monthlyTarget || 0)],
+        ['Fester Schulden-Grundpool', euro(options.debtBudget.fixedMonthlyTarget || 0)],
+        ['Zusatz aus Einkommen', euro(options.debtBudget.incomeLinkedExtra || 0)],
         ['Netto weniger Einkaufs-/Tankgeld einzahlen', euro(options.debtBudget.householdPoolTopUpReduction && options.debtBudget.householdPoolTopUpReduction.total || 0)],
-        ['Davon Raten bereits eingeplant', euro(options.debtBudget.linkedDebtCosts || 0)],
-        ['Zusätzlich für Schuldentilgung eingeplant', euro(options.debtBudget.additionalReservation || 0)],
+        ['Sondertilgung vorgeschlagen', euro(options.debtBudget.suggestedExtra || 0)],
         ['Sicher frei nach Tilgung', euro(options.safeFree || 0)]
       ] : [])
     ].forEach(([label, value]) => {
@@ -12319,12 +12320,13 @@
     page.appendChild(kpiGrid);
 
     if (debtBudgetSummary) {
+      const debtRow = debtBudgetSummary.row || {};
       const debtStrip = div('buffer-strip debt-budget-strip');
-      debtStrip.appendChild(createBufferItem('S', 'Schulden-Pool im verfügbaren Betrag', euro(debtBudgetSummary.reservedTotal)));
-      debtStrip.appendChild(createBufferItem('✓', 'Davon schon in persönlichen/gemeinsamen Kosten', euro(debtBudgetSummary.linkedDebtCosts)));
-      debtStrip.appendChild(createBufferItem('E', 'Netto weniger Einkaufs-/Tankgeld einzahlen', euro(debtBudgetSummary.householdPoolTopUpReduction && debtBudgetSummary.householdPoolTopUpReduction.total || 0)));
-      debtStrip.appendChild(createBufferItem('+', 'Zusätzlich für Schulden gebunden', euro(debtBudgetSummary.additionalReservation)));
-      debtStrip.appendChild(createBufferItem('T', 'Diesen Monat aufs Tagesgeld', euro(debtBudgetSummary.dayMoneyTransfer)));
+      debtStrip.appendChild(createBufferItem('S', 'Schuldenbudget nach Regeln', euro(debtBudgetSummary.monthlyTarget)));
+      debtStrip.appendChild(createBufferItem('F', 'Fester Grundpool', euro(getFixedMonthlyDebtTargetForMonth(currentMonth))));
+      debtStrip.appendChild(createBufferItem('E', 'Zusatz aus Einkommen', euro(debtRow.incomeLinkedExtra || 0)));
+      debtStrip.appendChild(createBufferItem('G', 'Weniger Einkaufs-/Tankgeld-Aufstockung', euro(debtBudgetSummary.householdPoolTopUpReduction && debtBudgetSummary.householdPoolTopUpReduction.total || 0)));
+      debtStrip.appendChild(createBufferItem('+', 'Sondertilgung vorgeschlagen', euro(debtRow.extra || 0)));
       const debtChip = div('buffer-status-chip success', 'Bleibt vollständig für Schulden');
       debtStrip.appendChild(debtChip);
       page.appendChild(debtStrip);
@@ -12825,9 +12827,14 @@
     card.appendChild(table);
     const budget = getDebtBudgetReservationForMonth(monthKey);
     if (budget.monthlyTarget > 0) {
+      const allocation = getDebtBudgetAllocationSummary(monthKey);
+      const debtRow = allocation.row || {};
+      const fixedPool = getFixedMonthlyDebtTargetForMonth(monthKey);
+      const incomeExtra = Number(debtRow.incomeLinkedExtra || getIncomeLinkedDebtExtraForMonth(monthKey));
+      const suggestedExtra = Number(debtRow.extra || 0);
       const debtNote = createUiEl('div', 'notice info month-debt-budget-note');
       debtNote.appendChild(createUiEl('strong', '', `Schuldenbudget: ${euro(budget.monthlyTarget)} insgesamt`));
-      debtNote.appendChild(createUiEl('p', 'small muted', `${euro(budget.linkedDebtCosts)} davon stecken bereits in den Kostenposten; ${euro(budget.additionalReservation)} werden zusätzlich für Schuldentilgung gebunden. Aktuelle Raten: ${euro(debt.planned)} geplant · ${euro(debt.paid)} bezahlt · ${euro(debt.open)} offen. Der sichere freie Betrag oben berücksichtigt die Budgetbindung bereits.`));
+      debtNote.appendChild(createUiEl('p', 'small muted', `${euro(fixedPool)} fester Grundpool + ${euro(incomeExtra)} Zusatz aus Einkommen + ${euro(budget.householdPoolTopUpReduction && budget.householdPoolTopUpReduction.total || 0)} aus weniger Einkaufs-/Tankgeld-Aufstockung. Vorgeschlagene Sondertilgung: ${euro(suggestedExtra)}. Der sichere freie Betrag oben berücksichtigt das Schuldenbudget bereits.`));
       card.appendChild(debtNote);
     }
     return card;
@@ -12933,11 +12940,17 @@
     ]));
 
     const debtBudget = getDebtBudgetReservationForMonth(currentMonth);
+    const debtBudgetAllocation = getDebtBudgetAllocationSummary(currentMonth);
     const monthlyDetails = computeMonthDetails(currentMonth);
     wrapper.appendChild(renderIncomeBreakdownCard(getIncomeBreakdownForMonth(currentMonth), {
       monthKey: currentMonth,
       additionalFunds: monthlyDetails.additionalFunds,
-      debtBudget: debtBudget.monthlyTarget > 0 ? debtBudget : null,
+      debtBudget: debtBudget.monthlyTarget > 0 ? {
+        ...debtBudget,
+        fixedMonthlyTarget: getFixedMonthlyDebtTargetForMonth(currentMonth),
+        incomeLinkedExtra: Number(debtBudgetAllocation.row && debtBudgetAllocation.row.incomeLinkedExtra || getIncomeLinkedDebtExtraForMonth(currentMonth)),
+        suggestedExtra: Number(debtBudgetAllocation.row && debtBudgetAllocation.row.extra || 0)
+      } : null,
       safeFree: monthlyDetails.free,
       title: 'Aufteilung wie bisher in der Übersicht',
       subtitle: `Netto, Kosten und Schuldentilgung für ${currentLabel}`
@@ -13323,11 +13336,16 @@
     const debtPlan = getDebtPlanForMonth(monthKey);
     const linkedDebtCosts = getLinkedDebtCostTotalForMonth(monthKey);
     const debtBudgetSummary = getDebtBudgetAllocationSummary(monthKey);
+    const debtBudgetRow = debtBudgetSummary.row || {};
     return {
       ...details,
       linkedDebtCosts,
       debtPlanned: Number(debtBudgetSummary.reservedTotal || debtPlan.planned || 0),
       debtBudgetAdditionalReservation: Number(debtBudgetSummary.additionalReservation || 0),
+      debtBudgetFixedTarget: getFixedMonthlyDebtTargetForMonth(monthKey),
+      debtBudgetIncomeExtra: Number(debtBudgetRow.incomeLinkedExtra || getIncomeLinkedDebtExtraForMonth(monthKey)),
+      debtBudgetPoolTopUpReduction: Number(debtBudgetSummary.householdPoolTopUpReduction && debtBudgetSummary.householdPoolTopUpReduction.total || 0),
+      debtBudgetSuggestedExtra: Number(debtBudgetRow.extra || 0),
       debtBase: Number(debtPlan.planned || 0),
       debtSnowballExtra: 0,
       debtDynamicExtra: 0,
@@ -13521,7 +13539,7 @@
       { label: 'Insgesamt verfügbar am Monatsende', value: `${euro(details.free)}`, kind: details.free >= 0 ? 'success' : 'danger', hint: Number(details.miscOpen || 0) > 0 ? `${euro(details.miscOpen)} offene sonstige Ausgaben bereits abgezogen.` : (details.businessBudgetHasActivity ? 'Private und frühere betriebliche Zahlungen zusammen.' : 'Alle privaten Zahlungen zusammen.') },
       { label: 'Übertrag aus Vormonat', value: `${euro(details.carryoverIn || 0)}`, kind: Number(details.carryoverIn || 0) > 0 ? 'success' : '', hint: currentMonth === CARRYOVER_START_MONTH ? 'Neustart ab August ohne alten Übertrag.' : 'Bereits im sicheren freien Betrag enthalten.' },
       { label: `Übertrag nach ${formatMonthLabel(carryoverTargetMonth)}`, value: `${euro(displayedCarryoverOut)}`, kind: displayedCarryoverOut > 0 ? 'success' : '', hint: carryoverActive ? 'Wird beim Abschluss automatisch gespeichert.' : 'Automatischer Übertrag startet ab August 2026.' },
-      { label: 'Schuldenbudget', value: `${euro(Number(details.debtPlanned || 0))}`, hint: `${euro(details.linkedDebtCosts || 0)} bereits in Kosten · ${euro(details.debtBudgetAdditionalReservation || 0)} zusätzlich gebunden` },
+      { label: 'Schuldenbudget', value: `${euro(Number(details.debtPlanned || 0))}`, hint: `${euro(details.debtBudgetFixedTarget || 0)} fester Grundpool + ${euro(details.debtBudgetIncomeExtra || 0)} Zusatz aus Einkommen + ${euro(details.debtBudgetPoolTopUpReduction || 0)} weniger Einkaufs-/Tankgeld-Aufstockung` },
       { label: 'Schuldenraten bezahlt', value: `${euro(Number(details.debtPaid || 0))}`, kind: Number(details.debtPaid || 0) > 0 ? 'success' : '' },
       { label: 'Schuldenraten noch offen', value: `${euro(Number(details.debtOpen || 0))}`, kind: Number(details.debtOpen || 0) > 0 ? 'warning' : 'success' },
       { label: 'Sonstige bezahlt', value: `${euro(details.miscPaid)}` },
@@ -13548,10 +13566,11 @@
     if (hasPersonalSplitSnapshot && Number(details.reserveTotal || 0) > 0) {
       receipt.appendChild(createReceiptRow('TR-Rücklage', `− ${euro(details.reserveTotal)}`));
     }
-    receipt.appendChild(createReceiptRow('Schulden-Pool insgesamt', euro(details.debtPlanned || 0)));
-    receipt.appendChild(createReceiptRow('Davon bereits in den Kosten', euro(details.linkedDebtCosts || 0)));
-    receipt.appendChild(createReceiptRow('Zusätzlich zum Kostenplan gebunden', `− ${euro(details.debtBudgetAdditionalReservation || 0)}`));
-    receipt.appendChild(createReceiptRow('davon zusätzlich vorgeschlagen', euro(details.debtSnowballExtra || 0)));
+    receipt.appendChild(createReceiptRow('Schuldenbudget nach Regeln', euro(details.debtPlanned || 0)));
+    receipt.appendChild(createReceiptRow('Fester Schulden-Grundpool', euro(details.debtBudgetFixedTarget || 0)));
+    receipt.appendChild(createReceiptRow('Zusatz aus Einkommen', euro(details.debtBudgetIncomeExtra || 0)));
+    receipt.appendChild(createReceiptRow('Netto weniger Einkaufs-/Tankgeld einzahlen', euro(details.debtBudgetPoolTopUpReduction || 0)));
+    receipt.appendChild(createReceiptRow('Sondertilgung vorgeschlagen', euro(details.debtBudgetSuggestedExtra || 0)));
     receipt.appendChild(createReceiptRow('Sonstige bezahlt', `− ${euro(details.miscPaid)}`));
     receipt.appendChild(createReceiptRow('Sonstige offen geplant', `− ${euro(details.miscOpen || 0)}`));
     receipt.appendChild(createReceiptRow('Insgesamt verfügbar', euro(details.free), details.free >= 0 ? 'success' : 'danger'));
