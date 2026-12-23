@@ -1,8 +1,7 @@
-/* * Haushaltsplaner Version 3.50
+/* * Haushaltsplaner Version 3.51
  *
- * Die Monatsanteile der gemeinsamen Kosten können pro Person und Monat
- * manuell eingetragen werden. Deutsche Komma-Beträge werden unterstützt;
- * ohne manuellen Wert bleibt die automatische Aufteilung aktiv.
+ * Der Schulden-Grundpool steigt ab Januar 2027 von 800 € auf 835 €.
+ * Frühere Monate behalten den bisherigen Grundpool.
  */
 
 (() => {
@@ -20,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.50';
+  const APP_VERSION = '3.51';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -1028,6 +1027,9 @@
   const snowballConfig = {
     shortTermSkipMonths: 6,
     monthlyTarget: 800,
+    monthlyTargetChanges: [
+      { startMonth: '2027-01', amount: 835 }
+    ],
     monthlyTargetStartMonth: '2026-10',
     incomeLinkedExtraStartMonth: '2027-01',
     incomeLinkedExtraRules: [
@@ -3823,8 +3825,20 @@
 
   function getMonthlyDebtBudgetForMonth(monthKey, incomeResolver = null) {
     if (!isMonthKey(monthKey) || monthKey < snowballConfig.monthlyTargetStartMonth) return 0;
-    return roundMoney(Math.max(0, Number(snowballConfig.monthlyTarget || 0)
+    return roundMoney(Math.max(0, getFixedMonthlyDebtTargetForMonth(monthKey)
       + getIncomeLinkedDebtExtraForMonth(monthKey, incomeResolver)));
+  }
+
+  function getFixedMonthlyDebtTargetForMonth(monthKey) {
+    if (!isMonthKey(monthKey)) return 0;
+    let target = Math.max(0, Number(snowballConfig.monthlyTarget || 0));
+    const changes = (Array.isArray(snowballConfig.monthlyTargetChanges) ? snowballConfig.monthlyTargetChanges : [])
+      .filter((change) => change && isMonthKey(change.startMonth) && Number.isFinite(Number(change.amount)))
+      .sort((a, b) => a.startMonth.localeCompare(b.startMonth));
+    changes.forEach((change) => {
+      if (monthKey >= change.startMonth) target = Math.max(0, Number(change.amount));
+    });
+    return roundMoney(target);
   }
 
   function getDebtBudgetDeferredAmountForMonth(monthKey, plan = null) {
@@ -13133,7 +13147,7 @@
     const projectionMap = buildDebtForecastProjection(currentMonth, forecastHorizon, { incomeResolver });
     const debtInfo = document.createElement('div');
     debtInfo.className = 'notice success';
-    debtInfo.textContent = `Ab Oktober 2026 gilt der 800-€-Grundpool. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen zusätzlich für Sondertilgungen eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
+    debtInfo.textContent = `Der feste Schulden-Grundpool beträgt im aktuellen Planmonat ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Bis Dezember 2026 waren es 800 €; ab Januar 2027 sind es 835 €. Ab Januar 2027 werden eingetragene Monatsnettos oberhalb der persönlichen Schwellen zusätzlich für Sondertilgungen eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}). Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Vereinbarte Standardraten bleiben unverändert.`;
     card.appendChild(debtInfo);
     card.appendChild(renderForecastTimelineCard(months, hasScenario, projectionMap));
 
@@ -18360,7 +18374,8 @@ function showPersonalEditor(personId, editPost) {
     const openAmount = roundMoney(Math.max(0, Number(row.monthlyTarget || row.pool || 0) - Number(row.alreadyPaid || 0) - deferredAmount));
     head.appendChild(createUiEl('span', openAmount > 0.005 ? 'pill warning' : 'pill success', openAmount > 0.005 ? `${euro(openAmount)} zu bearbeiten` : 'Monatsziel erledigt'));
     card.appendChild(head);
-    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt 800 €. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich als Sondertilgungsbudget berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}).`));
+    const fixedMonthlyPool = getFixedMonthlyDebtTargetForMonth(monthKey);
+    card.appendChild(createUiEl('p', 'small muted', `Der Grundpool beträgt in diesem Monat ${euro(fixedMonthlyPool)}. Als „Später“ markierte Sondertilgungen werden für diesen Monat freigegeben und nicht als offene Zahlung gezählt. Vereinbarte Standardraten bleiben eingeplant. Ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich als Sondertilgungsbudget berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}).`));
     if (monthKey === snowballConfig.monthlyTargetStartMonth) {
       card.appendChild(createUiEl('div', 'notice info', 'Neustart des Schuldenplans: Geplante, aber nicht wirklich zurückgelegte Beträge aus September werden nicht übernommen. Ab Oktober zählt eine Schulden-Rücklage erst nach deiner Bestätigung „Zurückgelegt“.'));
     }
@@ -18376,7 +18391,7 @@ function showPersonalEditor(personId, editPost) {
       monthlyMetrics.splice(1, 0, {
         label: 'Zusatz aus Einkommen',
         value: euro(row.incomeLinkedExtra || 0),
-        hint: `Jeweils nur der Teil über den Schwellen (${getIncomeLinkedDebtExtraRuleSummary()}); zusätzlich zum 800-€-Grundpool.`
+        hint: `Jeweils nur der Teil über den Schwellen (${getIncomeLinkedDebtExtraRuleSummary()}); zusätzlich zum Grundpool von ${euro(fixedMonthlyPool)}.`
       });
     }
     if (debtSavingsDeposit > 0.005) {
@@ -18722,7 +18737,7 @@ function showPersonalEditor(personId, editPost) {
     [
       ['Offen aktuell', euro(totalOpen)],
       ['Schulden-Pool aktueller Monat', firstRow ? euro(firstRow.pool || firstRow.total || 0) : '0,00 €'],
-      ['Schuldenbudget im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.monthlyTarget || 0) : euro(snowballConfig.monthlyTarget)],
+      ['Schuldenbudget im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.monthlyTarget || 0) : euro(getFixedMonthlyDebtTargetForMonth(snowballConfig.monthlyTargetStartMonth))],
       ['Davon Einkommenszusatz', firstBudgetRow ? euro(firstBudgetRow.incomeLinkedExtra || 0) : '0,00 €'],
       ['Noch geplante Standardraten', firstRow ? euro(firstRow.base || 0) : '0,00 €'],
       ['Zusatz im ersten Zielmonat', firstBudgetRow ? euro(firstBudgetRow.extra || 0) : '0,00 €'],
@@ -18773,7 +18788,7 @@ function showPersonalEditor(personId, editPost) {
 
     const note = document.createElement('p');
     note.className = 'small muted';
-    note.textContent = `Ab Oktober 2026 bindet die App jeden Monat den 800-€-Grundpool. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
+    note.textContent = `Ab Oktober 2026 bindet die App den festen Schulden-Grundpool. Er beträgt bis Dezember 2026 800 € und ab Januar 2027 835 € pro Monat. Ab Januar 2027 werden Monatsnettos oberhalb der persönlichen Schwellen zusätzlich eingeplant (${getIncomeLinkedDebtExtraRuleSummary()}); Bennys Wert enthält den direkten Kreiskassen-Lohnabzug. Ab Januar 2027 geht die Sondertilgung nach den Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Gläubiger mit Vollablösungsvorgabe werden übersprungen, wenn Budget und Rücklage nicht für die Gesamtforderung reichen. Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Raten bleiben unverändert.`;
     card.appendChild(note);
     return card;
   }
@@ -18793,7 +18808,8 @@ function showPersonalEditor(personId, editPost) {
     const titleWrap = document.createElement('div');
     titleWrap.appendChild(createUiEl('span', 'pill success', `Start ${formatMonthLabel(snowballConfig.monthlyTargetStartMonth)}`));
     titleWrap.appendChild(createUiEl('h3', '', `Ratenvorschlag für ${formatMonthLabel(targetMonth)}`));
-    titleWrap.appendChild(createUiEl('p', 'small muted', `Die App rechnet jeden Monat neu. Ab Januar 2027 geht die Sondertilgung nach den unveränderten Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Schulden mit Vollablösungsvorgabe werden nur berücksichtigt, wenn Budget und Rücklage die ganze Forderung decken. Der 800-€-Grundpool bleibt bestehen; ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}). Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Monatsraten bleiben unverändert.`));
+    const fixedMonthlyPool = getFixedMonthlyDebtTargetForMonth(targetMonth);
+    titleWrap.appendChild(createUiEl('p', 'small muted', `Die App rechnet jeden Monat neu. Ab Januar 2027 geht die Sondertilgung nach den unveränderten Standardraten an die kleinste offene Schuld, für die sie zulässig ist. Schulden mit Vollablösungsvorgabe werden nur berücksichtigt, wenn Budget und Rücklage die ganze Forderung decken. Der Grundpool beträgt für ${formatMonthLabel(targetMonth)} ${euro(fixedMonthlyPool)}; ab Januar 2027 wird Monatsnetto oberhalb der persönlichen Schwellen zusätzlich berücksichtigt (${getIncomeLinkedDebtExtraRuleSummary()}). Frühere Monate behalten ihre bisherige Zielschuldregel; vereinbarte Monatsraten bleiben unverändert.`));
     const recalculationMonth = state.appMeta && state.appMeta.debtPlanLastRecalculatedMonth;
     const recalculationDebtName = state.appMeta && state.appMeta.debtPlanLastRecalculatedDebtName;
     if (isMonthKey(recalculationMonth) && recalculationDebtName) {
@@ -18808,7 +18824,7 @@ function showPersonalEditor(personId, editPost) {
     const dayMoneyTransfer = roundMoney(Number(row.debtSavingsDeposit || 0));
     const totalReserved = roundMoney(Math.max(Number(row.pool || 0), Number(row.total || 0)));
     card.appendChild(createSummaryMetrics([
-      { label: '800-€-Grundpool', value: euro(row.fixedMonthlyTarget != null ? row.fixedMonthlyTarget : row.monthlyTarget), kind: 'success' },
+      { label: 'Fester Grundpool', value: euro(row.fixedMonthlyTarget != null ? row.fixedMonthlyTarget : row.monthlyTarget), kind: 'success' },
       { label: 'Zusatz aus Einkommen', value: euro(row.incomeLinkedExtra || 0), hint: `Jeweils nur der Betrag über den Schwellen (${getIncomeLinkedDebtExtraRuleSummary()}); getrennt von Standardraten.` },
       { label: 'Schuldenbudget gesamt', value: euro(row.monthlyTarget), kind: 'success' },
       { label: 'Standardraten geplant', value: euro(row.base || 0) },
@@ -19140,7 +19156,7 @@ function showPersonalEditor(personId, editPost) {
     head.className = 'compact-section-head';
     head.appendChild(createUiEl('h3', '', 'Zusatztilgung aus höherem Einkommen'));
     card.appendChild(head);
-    card.appendChild(createUiEl('p', 'small muted', `Der Monatsnetto-Betrag jeder Person oberhalb ihrer persönlichen Schwelle erhöht das Schuldenbudget zusätzlich zum 800-€-Grundpool. Die Zusatzbeträge folgen der bestehenden Tilgungsreihenfolge. Aktive Regel: ${getIncomeLinkedDebtExtraRuleSummary()}.`));
+    card.appendChild(createUiEl('p', 'small muted', `Der Monatsnetto-Betrag jeder Person oberhalb ihrer persönlichen Schwelle erhöht das Schuldenbudget zusätzlich zum festen Grundpool von ${euro(getFixedMonthlyDebtTargetForMonth(currentMonth))}. Die Zusatzbeträge folgen der bestehenden Tilgungsreihenfolge. Aktive Regel: ${getIncomeLinkedDebtExtraRuleSummary()}.`));
 
     const rules = getIncomeLinkedDebtExtraRules();
     const rulesList = document.createElement('div');
@@ -19314,14 +19330,14 @@ function showPersonalEditor(personId, editPost) {
       const standardRateOverage = roundMoney(Math.max(0, Number(debtBudgetRow.base || 0) - fixedDebtPool));
       budgetSummary.appendChild(createUiEl('h3', '', `Schuldenbudget · ${formatMonthLabel(currentMonth)}`));
       budgetSummary.appendChild(createSummaryMetrics([
-        { label: '800-€-Grundpool', value: euro(debtBudgetRow.fixedMonthlyTarget != null ? debtBudgetRow.fixedMonthlyTarget : debtBudgetRow.monthlyTarget), kind: 'success' },
+        { label: 'Fester Grundpool', value: euro(debtBudgetRow.fixedMonthlyTarget != null ? debtBudgetRow.fixedMonthlyTarget : debtBudgetRow.monthlyTarget), kind: 'success' },
         { label: 'Zusatz aus Einkommen', value: euro(debtBudgetRow.incomeLinkedExtra || 0) },
         { label: 'Standardraten geplant', value: euro(debtBudgetRow.base || 0) },
         { label: 'Sondertilgung vorgeschlagen', value: euro(debtBudgetRow.extra || 0), kind: Number(debtBudgetRow.extra || 0) > 0 ? 'warning' : '' },
         { label: 'Noch nicht verplant', value: euro(debtBudgetRow.unallocatedBudget || 0) }
       ]));
       budgetSummary.appendChild(createUiEl('p', `small ${standardRateOverage > 0.005 ? 'debt-budget-overrun' : 'muted'}`, standardRateOverage > 0.005
-        ? `Die fest eingeplanten Standardraten liegen ${euro(standardRateOverage)} über dem 800-€-Grundpool. Deshalb ist im Grundpool nichts zusätzlich verfügbar; die App hält feste Raten und Sondertilgung getrennt.`
+        ? `Die fest eingeplanten Standardraten liegen ${euro(standardRateOverage)} über dem festen Grundpool von ${euro(fixedDebtPool)}. Deshalb ist im Grundpool nichts zusätzlich verfügbar; die App hält feste Raten und Sondertilgung getrennt.`
         : 'Der Vorschlag hält feste Raten getrennt von Sondertilgungen. „Noch nicht verplant“ ist ein Rechenrest im Schuldenpool, kein Kontostand.'));
       card.appendChild(budgetSummary);
     }
@@ -19443,7 +19459,7 @@ function showPersonalEditor(personId, editPost) {
               month: currentMonth,
               amount: openPlannedPayment,
               mode: 'extra',
-              note: 'Vorschlag aus dem festen 800-€-Schuldenbudget'
+              note: 'Vorschlag aus dem monatlichen Schuldenbudget'
             });
           });
           payCell.appendChild(btn);
@@ -19461,7 +19477,7 @@ function showPersonalEditor(personId, editPost) {
                 month: currentMonth,
                 amount: openPlannedPayment,
                 mode: 'extra',
-                note: 'Gesamtablösung aus dem festen 800-€-Schuldenbudget'
+                note: 'Gesamtablösung aus dem monatlichen Schuldenbudget'
               });
             } else {
               markDebtPaid(d, openPlannedPayment, { rate: plannedRate, snowball: plannedSnowball });
@@ -19693,7 +19709,7 @@ function showPersonalEditor(personId, editPost) {
     card.appendChild(h);
     const p = document.createElement('p');
     p.className = 'small muted';
-    p.textContent = 'Die Schlussrate bleibt noch vollständig in ihrem letzten Monat. Ab dem Folgemonat wird der Betrag innerhalb des festen 800-€-Monatsziels für die nächste geeignete Schuld vorgeschlagen.';
+    p.textContent = 'Die Schlussrate bleibt noch vollständig in ihrem letzten Monat. Ab dem Folgemonat wird der Betrag innerhalb des festen monatlichen Schuldenziels für die nächste geeignete Schuld vorgeschlagen.';
     card.appendChild(p);
     const list = document.createElement('div');
     list.className = 'debt-rollover-list';
@@ -20085,7 +20101,7 @@ function showPersonalEditor(personId, editPost) {
     });
     refs.paymentRuleSelect.value = editDebt ? inferDebtPaymentRuleMode(editDebt) : 'flexible';
     paymentRuleRow.appendChild(createLabelInput('Zahlungsmöglichkeit', refs.paymentRuleSelect));
-    paymentRuleRow.appendChild(createUiEl('p', 'small muted', 'Diese Auswahl steuert automatisch, ob die Schuld für Sonderzahlungen, Gesamtablösung und das zusätzliche 800-€-Budget verwendet werden darf.'));
+    paymentRuleRow.appendChild(createUiEl('p', 'small muted', 'Diese Auswahl steuert automatisch, ob die Schuld für Sonderzahlungen, Gesamtablösung und das zusätzliche monatliche Schuldenbudget verwendet werden darf.'));
     content.appendChild(paymentRuleRow);
 
     const row2 = document.createElement('div');
