@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.54
+/* * Haushaltsplaner Version 3.55
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.54';
+  const APP_VERSION = '3.55';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -3841,23 +3841,33 @@
 
   function getHouseholdPoolTopUpReductionForMonth(monthKey) {
     if (!isMonthKey(monthKey) || monthKey < snowballConfig.incomeLinkedExtraStartMonth) {
-      return { groceries: 0, fuel: 0, total: 0 };
+      return { groceries: 0, fuel: 0, cashback: 0, total: 0 };
     }
 
-    // Nach einem Monatsabschluss zählt nur der Netto-Saldo beider Töpfe als
-    // geringere Aufstockung. Ein Fehlbetrag beim Einkauf wird also mit einem
-    // Tankgeldüberschuss verrechnet und umgekehrt. Cashback steckt im geschlossenen
-    // Guthaben. Girokäufe bleiben Teil des Einkaufsziels und werden nicht als
-    // zusätzliche Ersparnis doppelt gezählt.
+    // Nach Abschluss des Vormonats zählt der tatsächliche fortgeschriebene
+    // Kontorest beider Töpfe als geringere Aufstockung. Ein Fehlbetrag beim Einkauf
+    // wird mit einem Tankgeldüberschuss verrechnet und umgekehrt. Aktuelle Gutschriften
+    // werden genau einmal ergänzt; Girokäufe bleiben Teil des Einkaufsziels.
     const grocery = getGroceryTopUpAllocation(monthKey);
     const fuel = getFuelTopUpAllocation(monthKey);
-    const groceries = grocery.active ? roundMoney(Number(grocery.carryIn || 0)) : 0;
-    const fuelAmount = fuel.active ? roundMoney(Number(fuel.balance || 0)) : 0;
+    const previousMonth = addMonths(monthKey, -1);
+    const previousMonthClosed = isMonthClosed(previousMonth);
+    const groceries = grocery.active && previousMonthClosed
+      ? roundMoney(Number(getGroceryRollingBalanceBefore(monthKey) || 0))
+      : 0;
+    const fuelAmount = fuel.active && previousMonthClosed
+      ? roundMoney(Number(getFuelRollingBalanceBefore(monthKey) || 0))
+      : 0;
+    const cashback = roundMoney(
+      (grocery.active ? getBudgetPoolCreditTotal('groceries', monthKey) : 0)
+      + (fuel.active ? getBudgetPoolCreditTotal('fuel', monthKey) : 0)
+    );
 
     return {
       groceries,
       fuel: fuelAmount,
-      total: roundMoney(Math.max(0, groceries + fuelAmount))
+      cashback,
+      total: roundMoney(Math.max(0, groceries + fuelAmount + cashback))
     };
   }
 

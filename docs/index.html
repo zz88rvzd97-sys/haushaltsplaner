@@ -1,7 +1,8 @@
 <!--
-  Haushaltsplaner Version 3.54
+  Haushaltsplaner Version 3.55
   Rücklagen, Töpfe und Rauchzeug wurden aus dem aktiven Plan entfernt.
 -->
+<!-- Aktualisierung Version&nbsp;3.55: Für die zusätzliche Schuldentilgung zählt der tatsächliche fortgeschriebene Saldo beider Töpfe nach dem Monatsabschluss plus aktuelle Gutschriften genau einmal. -->
 <!-- Aktualisierung Version&nbsp;3.54: Nach Monatsabschluss werden Einkaufsgeld-Fehlbetrag und Tankgeld-Guthaben netto verrechnet. Die tatsächlich geringere Aufstockung erhöht zusammen mit Cashback das Schuldenbudget für die kleinste zulässige Schuld. -->
 <!-- Aktualisierung Version&nbsp;3.51: Der feste Schulden-Grundpool beträgt bis Dezember 2026 weiterhin 800 € und steigt ab Januar 2027 dauerhaft auf 835 €. Die zusätzlichen 35 € werden nach den unveränderten Standardraten als Sondertilgung an die kleinste zulässige offene Schuld verteilt. -->
 <!-- Aktualisierung Version&nbsp;3.49: Ab Januar 2027 geht die Sondertilgung an die kleinste offene Schuld, die Zusatz- oder Teilzahlungen erlaubt. Frühere Monate behalten ihre bisherige Zielschuldregel; Vollablösungsvorgaben werden nur bei ausreichendem Betrag berücksichtigt. -->
@@ -181,12 +182,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Privater Haushaltsplaner für Einnahmen, Ausgaben und Schulden.">
     <title>Haushaltsplaner – Benny &amp; Madeleine</title>
-    <link rel="stylesheet" href="style.css?v=3.54">
-    <link rel="manifest" href="manifest.json?v=3.54">
-    <link rel="stylesheet" href="visual-refresh.css?v=3.54">
+    <link rel="stylesheet" href="style.css?v=3.55">
+    <link rel="manifest" href="manifest.json?v=3.55">
+    <link rel="stylesheet" href="visual-refresh.css?v=3.55">
 
-    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.54">
-    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.54">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3.55">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3.55">
     <meta name="theme-color" content="#173f30">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -257,7 +258,7 @@
         <div class="sidebar-bottom">
           <button id="reloadButton" class="side-action" type="button"><span aria-hidden="true">↻</span> Neu laden</button>
           <div class="side-status-card">
-            <div class="version-chip" id="versionChip">Version 3.54 geladen</div>
+            <div class="version-chip" id="versionChip">Version 3.55 geladen</div>
             <div class="side-status-line"><span aria-hidden="true">✓</span> Alle Daten sind aktuell</div>
             <div class="side-save-status" id="saveStatus">Speicherstatus wird geprüft …</div>
           </div>
@@ -284,9 +285,9 @@
           <section id="save" class="tab-section"></section>
           <section id="buffer" class="tab-section"></section>
         </main>
-        <footer>Haushaltsplaner · Version&nbsp;3.54</footer>
+        <footer>Haushaltsplaner · Version&nbsp;3.55</footer>
       </div>
     </div>
-    <script src="script.js?v=3.54"></script>
+    <script src="script.js?v=3.55"></script>
   </body>
 </html>
