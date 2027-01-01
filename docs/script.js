@@ -1,4 +1,5 @@
-/* * Haushaltsplaner Version 3.58
+Warning: fs was declared with const; use let for reassignable variables.
+/* * Haushaltsplaner Version 3.59
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +20,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.58';
+  const APP_VERSION = '3.59';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -4540,6 +4541,20 @@
         debtSavingsReserveBalance,
         rolloverNext,
         remaining,
+        debtBalances: [
+          ...planDebts.map((debt) => ({
+            id: String(debt.id || ''),
+            name: debt.name || 'Schuld',
+            remaining: roundMoney(Math.max(0, Number(debt.open || 0)))
+          })),
+          ...scheduledOneTime.map((debt) => ({
+            id: String(debt.id || ''),
+            name: debt.name || 'Einmalzahlung',
+            remaining: isMonthKey(debt.scheduledMonth) && debt.scheduledMonth > month
+              ? roundMoney(Math.max(0, Number(debt.open || 0)))
+              : 0
+          }))
+        ],
         targetNext: nextTarget ? nextTarget.name : '',
         freedTransfers: freedThisMonth,
         payments: payments.slice(),
@@ -19064,46 +19079,62 @@ function showPersonalEditor(personId, editPost) {
       ? (knownPayoffMonth ? formatMonthLabel(knownPayoffMonth) : (totalOpen <= 0.005 ? formatMonthLabel(monthKey) : 'nicht innerhalb von 20 Jahren'))
       : 'kein Gesamttermin berechenbar';
 
-    const debtRows = activeDebts.length
-      ? activeDebts.map((debt) => {
-        const rate = getDebtRateForMonth(debt, monthKey);
-        return `<tr><td>${escapeHtml(debt.name || 'Schuld')}</td><td class="num">${euro(debt.amountOpen || 0)}</td><td class="num">${rate > 0 ? euro(rate) : '—'}</td><td>${escapeHtml(debt.nextDueMonth && isMonthKey(debt.nextDueMonth) ? formatMonthLabel(debt.nextDueMonth) : 'offen')}</td></tr>`;
-      }).join('')
-      : '<tr><td colspan="4">Keine offenen Schulden.</td></tr>';
-
-    const paymentLabel = (payment) => {
-      const name = escapeHtml(payment.debt || 'Schuld');
-      const amount = euro(payment.amount || 0);
-      if (payment.type === 'rate') return `${name}: Rate ${amount}`;
-      if (payment.type === 'full_payoff') return `${name}: vollständig ablösen ${amount}`;
-      if (payment.type === 'snowball') return `${name}: umgelegte Rate ${amount}`;
-      return `${name}: Sondertilgung ${amount}`;
+    const snapshotBalance = (snapshot, debt) => {
+      const entries = Array.isArray(snapshot) ? snapshot : [];
+      const id = String(debt && debt.id || '');
+      const match = entries.find((entry) => id
+        ? String(entry && entry.id || '') === id
+        : String(entry && entry.name || '') === String(debt && debt.name || ''));
+      return match ? roundMoney(Math.max(0, Number(match.remaining || 0))) : 0;
     };
-    const monthRows = scheduleRows.map((row) => {
-      const payments = (row.payments || []).map(paymentLabel);
-      if (Number(row.alreadyPaid || 0) > 0.005) payments.unshift(`Bereits gebucht: ${euro(row.alreadyPaid)}`);
-      oneTime.filter((debt) => debt.scheduledMonth === row.month).forEach((debt) => {
-        const amount = Math.min(Math.max(0, Number(debt.open || 0)), Math.max(0, Number(getDebtRateForMonth(debt, debt.scheduledMonth) || debt.open || 0)));
-        payments.push(`${escapeHtml(debt.name || 'Einmalzahlung')}: einmalig ${euro(amount)}`);
-      });
-      const budgetParts = [];
-      if (Number(row.fixedMonthlyTarget || 0) > 0) budgetParts.push(`${euro(row.fixedMonthlyTarget)} Grundpool`);
-      if (Number(row.incomeLinkedExtra || 0) > 0.005) budgetParts.push(`+ ${euro(row.incomeLinkedExtra)} Einkommensanteil`);
-      if (Number(row.poolTopUpReduction || 0) > 0.005) budgetParts.push(`+ ${euro(row.poolTopUpReduction)} Topfrest`);
-      if (!budgetParts.length && Number(row.pool || 0) > 0) budgetParts.push('Schuldenpool');
-      const monthBudget = Number(row.monthlyTarget || row.pool || 0);
-      const extraOneTime = oneTime.filter((debt) => debt.scheduledMonth === row.month).reduce((sum, debt) => {
-        return sum + Math.min(Math.max(0, Number(debt.open || 0)), Math.max(0, Number(getDebtRateForMonth(debt, debt.scheduledMonth) || debt.open || 0)));
-      }, 0);
-      const projectedRemaining = roundMoney(Math.max(0, Number(row.remaining || 0) + oneTimeRemainingAfter(row.month)));
-      return `<tr><td>${escapeHtml(formatMonthLabel(row.month))}</td><td class="num"><strong>${euro(monthBudget)}</strong><small>${budgetParts.map(escapeHtml).join('<br>')}</small></td><td>${payments.length ? payments.map((item) => `<div>${item}</div>`).join('') : 'Keine Zahlung eingeplant'}</td><td class="num">${euro(Number(row.total || 0) + extraOneTime)}</td><td class="num"><strong>${euro(projectedRemaining)}</strong></td></tr>`;
-    }).join('') || '<tr><td colspan="5">Für diesen Monat ist noch kein Tilgungsplan berechnet.</td></tr>';
+    const yearGroups = [];
+    scheduleRows.forEach((row) => {
+      const year = String(row.month || '').slice(0, 4);
+      let group = yearGroups.find((entry) => entry.year === year);
+      if (!group) {
+        group = { year, rows: [] };
+        yearGroups.push(group);
+      }
+      group.rows.push(row);
+    });
+    const yearTables = yearGroups.map((group) => {
+      const firstIndex = scheduleRows.findIndex((row) => row === group.rows[0]);
+      const previousRow = firstIndex > 0 ? scheduleRows[firstIndex - 1] : null;
+      const hasPreviousSnapshot = previousRow && Array.isArray(previousRow.debtBalances);
+      const openingBalance = (debt) => hasPreviousSnapshot
+        ? snapshotBalance(previousRow.debtBalances, debt)
+        : roundMoney(Math.max(0, Number(debt.amountOpen || 0)));
+      const debtsThisYear = activeDebts.filter((debt) => openingBalance(debt) > 0.005);
+      const dynamicDebtWidth = Math.max(11, Math.min(27, 168 / Math.max(1, debtsThisYear.length)));
+      const debtColumns = debtsThisYear.map((debt) => `<col style="width:${dynamicDebtWidth.toFixed(1)}mm">`).join('');
+      const debtHeaders = debtsThisYear.map((debt) => `<th class="debt-name" title="${escapeHtml(debt.name || 'Schuld')}">${escapeHtml(debt.name || 'Schuld')}</th>`).join('');
+      const openingTotal = roundMoney(debtsThisYear.reduce((sum, debt) => sum + openingBalance(debt), 0));
+      const openingLabel = previousRow
+        ? `Start ${escapeHtml(formatMonthLabel(group.rows[0].month))}`
+        : `Start vor ${escapeHtml(formatMonthLabel(group.rows[0].month))}`;
+      const openingCells = debtsThisYear.map((debt) => `<td class="num debt-balance">${euro(openingBalance(debt))}</td>`).join('');
+      const startRow = `<tr class="year-start"><th>${openingLabel}</th><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num"><strong>${euro(openingTotal)}</strong></td>${openingCells}</tr>`;
+      const monthRows = group.rows.map((row) => {
+        const extraOneTime = oneTime.filter((debt) => debt.scheduledMonth === row.month).reduce((sum, debt) => {
+          return sum + Math.min(Math.max(0, Number(debt.open || 0)), Math.max(0, Number(getDebtRateForMonth(debt, debt.scheduledMonth) || debt.open || 0)));
+        }, 0);
+        const extra = roundMoney(Number(row.extra || 0) + Number(row.smallPayoffTopUp || 0) + extraOneTime);
+        const totalPayment = roundMoney(Number(row.total || 0) + Number(row.smallPayoffTopUp || 0) + extraOneTime);
+        const monthBudget = Number(row.monthlyTarget || row.pool || 0);
+        const projectedRemaining = roundMoney(Math.max(0, Number(row.remaining || 0) + oneTimeRemainingAfter(row.month)));
+        const balances = Array.isArray(row.debtBalances) ? row.debtBalances : [];
+        const debtCells = debtsThisYear.map((debt) => {
+          const balance = snapshotBalance(balances, debt);
+          return `<td class="num debt-balance">${balance > 0.005 ? euro(balance) : '—'}</td>`;
+        }).join('');
+        return `<tr><th>${escapeHtml(formatMonthLabel(row.month))}</th><td class="num">${euro(monthBudget)}</td><td class="num">${euro(row.base || 0)}</td><td class="num">${euro(extra)}</td><td class="num">${euro(totalPayment)}</td><td class="num"><strong>${euro(projectedRemaining)}</strong></td>${debtCells}</tr>`;
+      }).join('');
+      const colgroup = `<colgroup><col style="width:15mm"><col style="width:19mm"><col style="width:18mm"><col style="width:19mm"><col style="width:19mm"><col style="width:23mm">${debtColumns}</colgroup>`;
+      return `<section class="year-section"><h2>${escapeHtml(group.year)} <small>${debtsThisYear.length} offene Schuld${debtsThisYear.length === 1 ? '' : 'en'} zu Jahresbeginn</small></h2><table class="year-table">${colgroup}<thead><tr><th>Monat</th><th class="num">Budget</th><th class="num">Raten</th><th class="num">Extra / Einmal</th><th class="num">Zahlung</th><th class="num">Rest gesamt</th>${debtHeaders}</tr></thead><tbody>${startRow}${monthRows}</tbody></table></section>`;
+    }).join('') || '<p>Für diesen Monat ist noch kein Tilgungsplan berechnet.</p>';
 
     const unplannedBlock = unplanned.length
       ? `<section class="warning"><strong>Nicht im Monatsplan enthalten</strong><ul>${unplanned.map((debt) => `<li>${escapeHtml(debt.name || 'Schuld')} · offen ${euro(debt.open || 0)} · ${escapeHtml(debt.excludeReason || 'Ratenplan offen')}</li>`).join('')}</ul><p>Für diese Positionen fehlt eine bestätigte Rate oder Zahlungsregel. Sie bleiben in der Restschuld enthalten; deshalb ist kein vollständiger Gesamttermin angegeben.</p></section>`
-      : '';
-    const oneTimeBlock = oneTime.length
-      ? `<section><h2>Zusätzlich eingeplante Einmalzahlungen</h2><ul>${oneTime.map((debt) => `<li>${escapeHtml(debt.name || 'Schuld')} · ${escapeHtml(formatMonthLabel(debt.scheduledMonth))} · ${euro(debt.open || 0)}</li>`).join('')}</ul></section>`
       : '';
     const incomeRules = escapeHtml(getIncomeLinkedDebtExtraRuleSummary());
     const dateStamp = new Date().toLocaleDateString('de-DE');
@@ -19112,12 +19143,11 @@ function showPersonalEditor(personId, editPost) {
       : (totalOpen > 0.005 ? 'Für den aktuellen Zahlungsplan ist innerhalb von 20 Jahren kein vollständiger Endmonat berechnet.' : 'Keine offenen Schulden.');
 
     return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Schulden-Tilgungsplan</title><style>
-      @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#14211c;margin:24px;line-height:1.35;font-size:12px}h1{font-size:24px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px}.muted{color:#5f6f66}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}.metrics div{border:1px solid #cfdad3;border-radius:8px;padding:9px}.metrics span{display:block;color:#5f6f66;font-size:10px}.metrics strong{display:block;font-size:16px;margin-top:3px}.callout{border-left:4px solid #2e7d5b;background:#f0f7f2;padding:10px 12px;margin:12px 0}.warning{border-left:4px solid #b7791f;background:#fff8e9;padding:10px 12px;margin:12px 0}.warning ul{margin:5px 0;padding-left:20px}table{border-collapse:collapse;width:100%;font-size:10px;table-layout:auto}th,td{border-bottom:1px solid #d5ded8;text-align:left;padding:6px;vertical-align:top}th{background:#edf4ef;font-size:10px}thead{display:table-header-group}tr{break-inside:avoid}td small{display:block;color:#5f6f66;font-size:9px;margin-top:2px}.num{text-align:right;white-space:nowrap}.assumptions{font-size:10px;color:#4b5a52;margin-top:15px}.foot{margin-top:14px;font-size:9px;color:#5f6f66}@media print{body{margin:0}.no-print{display:none}}
+      @page{size:A4 landscape;margin:8mm}*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#14211c;margin:0;line-height:1.12;font-size:8px}h1{font-size:17px;margin:0 0 2px}h2{font-size:11px;margin:7px 0 3px}.muted{color:#5f6f66}.metrics{display:flex;gap:6px;margin:6px 0}.metrics div{border:1px solid #cfdad3;border-radius:5px;padding:4px 7px;flex:1}.metrics span{display:block;color:#5f6f66;font-size:7px}.metrics strong{display:block;font-size:11px;margin-top:1px}.callout{border-left:3px solid #2e7d5b;background:#f0f7f2;padding:5px 7px;margin:5px 0}.warning{border-left:3px solid #b7791f;background:#fff8e9;padding:5px 7px;margin:5px 0}.warning ul{margin:3px 0;padding-left:15px}.warning p{margin:3px 0}table{border-collapse:collapse;width:100%;font-size:6.5px;table-layout:fixed}th,td{border:1px solid #d5ded8;text-align:left;padding:2px 3px;vertical-align:middle;overflow-wrap:anywhere}th{background:#edf4ef;font-size:6.5px}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.year-section{margin-top:5px;break-inside:avoid;page-break-inside:avoid}.year-section h2 small{font-size:7px;font-weight:400;color:#5f6f66;margin-left:4px}.year-table .debt-name{text-align:center;line-height:1.05}.year-table .debt-balance{font-size:6.3px}.year-start th,.year-start td{background:#f7faf8}.assumptions{font-size:7px;color:#4b5a52;margin-top:6px}.foot{margin-top:5px;font-size:6.5px;color:#5f6f66}@media print{body{margin:0}.no-print{display:none}}
       </style></head><body><h1>Schulden-Tilgungsplan</h1><div class="muted">Stand ${escapeHtml(formatMonthLabel(monthKey))} · erstellt am ${escapeHtml(dateStamp)}</div>
       <div class="metrics"><div><span>Offene Restschuld</span><strong>${euro(totalOpen)}</strong></div><div><span>Aktive Schulden</span><strong>${activeDebts.length}</strong></div><div><span>Prognose</span><strong>${escapeHtml(payoffLabel)}</strong></div></div>
       <div class="callout"><strong>${knownEndCopy}</strong><br>Der Plan verteilt zuerst vereinbarte Raten. Danach gehen zulässige Sondertilgungen an die kleinste geeignete Schuld; frei werdende Raten bleiben im Schuldenpool.</div>
-      ${unplannedBlock}<section><h2>Aktuelle Ausgangsstände</h2><table><thead><tr><th>Schuld</th><th class="num">Offen</th><th class="num">Monatsrate</th><th>Nächste Fälligkeit</th></tr></thead><tbody>${debtRows}</tbody></table></section>
-      ${oneTimeBlock}<section><h2>Monatliche Tilgungsvorschau</h2><table><thead><tr><th>Monat</th><th class="num">Schuldenbudget</th><th>Zahlungen nach Regel</th><th class="num">Zahlungen gesamt</th><th class="num">Restschuld danach</th></tr></thead><tbody>${monthRows}</tbody></table></section>
+      ${unplannedBlock}<section><h2>Monatsplan nach Jahr</h2>${yearTables}</section>
       <section class="assumptions"><strong>Annahmen:</strong> Fester Schuldenpool ab Januar 2027: 835 € monatlich. Zusätzlich wird Netto oberhalb der persönlichen Schwellen (${incomeRules}) gebunden. Der nach Monatsabschluss tatsächlich geringere Einkaufs-/Tankgeld-Aufstockungsbedarf wird nach Verrechnung beider Töpfe und Cashback angesetzt. Für noch nicht abgeschlossene künftige Monate wird kein weiterer Topfrest vorweggenommen. Künftige Einkommen verwenden die in der App gespeicherten Basis- und Planwerte. Die Rechnung schreibt keine künftig anfallenden Zinsen, Gebühren oder neuen Forderungen fort; tatsächliche Gläubigerstände und Ablösebeträge können deshalb abweichen.</section>
       <p class="foot">Dynamische Planungsübersicht aus dem Haushaltsplaner. Nach Monatsabschluss, neuer Gehaltsabrechnung, Zinsänderung oder bestätigtem Schuldenstand bitte neu drucken.</p>
       <script>window.addEventListener('load',()=>setTimeout(()=>window.print(),150));<\/script></body></html>`;
