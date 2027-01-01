@@ -1,5 +1,4 @@
-Warning: fs was declared with const; use let for reassignable variables.
-/* * Haushaltsplaner Version 3.59
+/* * Haushaltsplaner Version 3.60
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -20,7 +19,7 @@ Warning: fs was declared with const; use let for reassignable variables.
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.59';
+  const APP_VERSION = '3.60';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -4541,20 +4540,6 @@ Warning: fs was declared with const; use let for reassignable variables.
         debtSavingsReserveBalance,
         rolloverNext,
         remaining,
-        debtBalances: [
-          ...planDebts.map((debt) => ({
-            id: String(debt.id || ''),
-            name: debt.name || 'Schuld',
-            remaining: roundMoney(Math.max(0, Number(debt.open || 0)))
-          })),
-          ...scheduledOneTime.map((debt) => ({
-            id: String(debt.id || ''),
-            name: debt.name || 'Einmalzahlung',
-            remaining: isMonthKey(debt.scheduledMonth) && debt.scheduledMonth > month
-              ? roundMoney(Math.max(0, Number(debt.open || 0)))
-              : 0
-          }))
-        ],
         targetNext: nextTarget ? nextTarget.name : '',
         freedTransfers: freedThisMonth,
         payments: payments.slice(),
@@ -19079,14 +19064,27 @@ function showPersonalEditor(personId, editPost) {
       ? (knownPayoffMonth ? formatMonthLabel(knownPayoffMonth) : (totalOpen <= 0.005 ? formatMonthLabel(monthKey) : 'nicht innerhalb von 20 Jahren'))
       : 'kein Gesamttermin berechenbar';
 
-    const snapshotBalance = (snapshot, debt) => {
-      const entries = Array.isArray(snapshot) ? snapshot : [];
-      const id = String(debt && debt.id || '');
-      const match = entries.find((entry) => id
-        ? String(entry && entry.id || '') === id
-        : String(entry && entry.name || '') === String(debt && debt.name || ''));
-      return match ? roundMoney(Math.max(0, Number(match.remaining || 0))) : 0;
-    };
+    const debtKey = (debt) => String(debt && debt.id || debt && debt.name || '');
+    const debtBalances = new Map(activeDebts.map((debt) => [
+      debtKey(debt), roundMoney(Math.max(0, Number(debt.amountOpen || 0)))
+    ]));
+    const balanceTimeline = new Map();
+    scheduleRows.forEach((row) => {
+      const opening = new Map(debtBalances);
+      (row.payments || []).forEach((payment) => {
+        const debt = activeDebts.find((entry) => String(entry.name || 'Schuld') === String(payment.debt || ''));
+        if (!debt) return;
+        const key = debtKey(debt);
+        debtBalances.set(key, roundMoney(Math.max(0, Number(debtBalances.get(key) || 0) - Number(payment.amount || 0))));
+      });
+      oneTime.filter((debt) => debt.scheduledMonth === row.month).forEach((debt) => {
+        const key = debtKey(debt);
+        const current = Number(debtBalances.get(key) || 0);
+        const payment = Math.min(current, Math.max(0, Number(getDebtRateForMonth(debt, row.month) || current)));
+        debtBalances.set(key, roundMoney(Math.max(0, current - payment)));
+      });
+      balanceTimeline.set(row, { opening, closing: new Map(debtBalances) });
+    });
     const yearGroups = [];
     scheduleRows.forEach((row) => {
       const year = String(row.month || '').slice(0, 4);
@@ -19098,12 +19096,8 @@ function showPersonalEditor(personId, editPost) {
       group.rows.push(row);
     });
     const yearTables = yearGroups.map((group) => {
-      const firstIndex = scheduleRows.findIndex((row) => row === group.rows[0]);
-      const previousRow = firstIndex > 0 ? scheduleRows[firstIndex - 1] : null;
-      const hasPreviousSnapshot = previousRow && Array.isArray(previousRow.debtBalances);
-      const openingBalance = (debt) => hasPreviousSnapshot
-        ? snapshotBalance(previousRow.debtBalances, debt)
-        : roundMoney(Math.max(0, Number(debt.amountOpen || 0)));
+      const openingBalances = balanceTimeline.get(group.rows[0]).opening;
+      const openingBalance = (debt) => roundMoney(Math.max(0, Number(openingBalances.get(debtKey(debt)) || 0)));
       const debtsThisYear = activeDebts.filter((debt) => openingBalance(debt) > 0.005);
       const dynamicDebtWidth = Math.max(11, Math.min(27, 168 / Math.max(1, debtsThisYear.length)));
       const debtColumns = debtsThisYear.map((debt) => `<col style="width:${dynamicDebtWidth.toFixed(1)}mm">`).join('');
@@ -19122,9 +19116,9 @@ function showPersonalEditor(personId, editPost) {
         const totalPayment = roundMoney(Number(row.total || 0) + Number(row.smallPayoffTopUp || 0) + extraOneTime);
         const monthBudget = Number(row.monthlyTarget || row.pool || 0);
         const projectedRemaining = roundMoney(Math.max(0, Number(row.remaining || 0) + oneTimeRemainingAfter(row.month)));
-        const balances = Array.isArray(row.debtBalances) ? row.debtBalances : [];
+        const closingBalances = balanceTimeline.get(row).closing;
         const debtCells = debtsThisYear.map((debt) => {
-          const balance = snapshotBalance(balances, debt);
+          const balance = roundMoney(Math.max(0, Number(closingBalances.get(debtKey(debt)) || 0)));
           return `<td class="num debt-balance">${balance > 0.005 ? euro(balance) : '—'}</td>`;
         }).join('');
         return `<tr><th>${escapeHtml(formatMonthLabel(row.month))}</th><td class="num">${euro(monthBudget)}</td><td class="num">${euro(row.base || 0)}</td><td class="num">${euro(extra)}</td><td class="num">${euro(totalPayment)}</td><td class="num"><strong>${euro(projectedRemaining)}</strong></td>${debtCells}</tr>`;
