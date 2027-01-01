@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.57
+/* * Haushaltsplaner Version 3.58
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.57';
+  const APP_VERSION = '3.58';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
