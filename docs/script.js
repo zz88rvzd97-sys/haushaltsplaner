@@ -1,4 +1,4 @@
-/* * Haushaltsplaner Version 3.60
+/* * Haushaltsplaner Version 3.61
  *
  * Cashback-Gutschriften werden einmalig erfasst und anhand der letzten
  * 12-Monats-Kosten auf Einkaufs- und Tankgeld verteilt.
@@ -19,7 +19,7 @@
   const GROCERY_AVERAGE_START_MONTH = '2026-11';
   const PRIVATE_HOUSEHOLD_ONLY_START_MONTH = '2026-10';
   const SMALLEST_DEBT_EXTRA_START_MONTH = '2027-01';
-  const APP_VERSION = '3.60';
+  const APP_VERSION = '3.61';
   const ACCOUNT_BUFFER_FIELDS = [
     { key: 'bennyGiro', label: 'Bennys Girokonto' },
     { key: 'madeleineGiro', label: 'Madeleines Girokonto' }
@@ -19103,9 +19103,7 @@ function showPersonalEditor(personId, editPost) {
       const debtColumns = debtsThisYear.map((debt) => `<col style="width:${dynamicDebtWidth.toFixed(1)}mm">`).join('');
       const debtHeaders = debtsThisYear.map((debt) => `<th class="debt-name" title="${escapeHtml(debt.name || 'Schuld')}">${escapeHtml(debt.name || 'Schuld')}</th>`).join('');
       const openingTotal = roundMoney(debtsThisYear.reduce((sum, debt) => sum + openingBalance(debt), 0));
-      const openingLabel = previousRow
-        ? `Start ${escapeHtml(formatMonthLabel(group.rows[0].month))}`
-        : `Start vor ${escapeHtml(formatMonthLabel(group.rows[0].month))}`;
+      const openingLabel = `Start ${escapeHtml(formatMonthLabel(group.rows[0].month))}`;
       const openingCells = debtsThisYear.map((debt) => `<td class="num debt-balance">${euro(openingBalance(debt))}</td>`).join('');
       const startRow = `<tr class="year-start"><th>${openingLabel}</th><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num"><strong>${euro(openingTotal)}</strong></td>${openingCells}</tr>`;
       const monthRows = group.rows.map((row) => {
